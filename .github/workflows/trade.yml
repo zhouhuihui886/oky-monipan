@@ -1,15 +1,18 @@
 name: OKX 模拟盘自动交易
 
+# 定时触发：每 5 分钟执行一次（cron 使用 UTC 时间，与北京时间差 8 小时）
+# */5 * * * * = 每5分钟；GitHub 高峰可能延迟，可改成 */10 * * * *
 on:
   schedule:
     - cron: '*/5 * * * *'
-  workflow_dispatch:
+  workflow_dispatch:  # 允许在网页手动点按钮触发，方便测试
 
 jobs:
   trade:
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
+    # 所有配置通过环境变量注入，不生成 .env 文件，避免特殊字符和凭证落盘
     env:
       OKX_API_KEY: ${{ secrets.OKX_API_KEY }}
       OKX_API_SECRET: ${{ secrets.OKX_API_SECRET }}
@@ -18,7 +21,7 @@ jobs:
       STRATEGY: grid
       TIMEFRAME: 5m
       OHLCV_LIMIT: 100
-      POS_MODE: net
+      POS_MODE: hedge
       LEVERAGE: 3
       ORDER_NOTIONAL_USDT: 500
       GRID_RANGE_PCT: 0.05
