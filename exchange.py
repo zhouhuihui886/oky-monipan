@@ -148,17 +148,26 @@ class OkxExchange:
         return params
 
     def _create_market_order(self, symbol: str, side: str, amount: float,
-                             pos_side: Optional[str] = None) -> Optional[dict]:
+                             pos_side: Optional[str] = None, is_close: bool = False) -> Optional[dict]:
         """amount 为基础币数量（如 ETH 个数）。ccxt okx 的 create_order amount
         单位是合约张数（sz），必须先做 基础币 -> 张数 换算，否则名义价值会
         按 contractSize 缩小（曾导致 0.3 ETH 变 0.03 ETH 的 10 倍缩量）。
+
+        is_close=True（平仓/减仓）：按张数原样下单，不做向上取整和放大保护，
+        否则小于一张的残留仓位会因凑整放大被拦而永远平不掉。
         """
-        amount = self._precision_amount(symbol, amount)
-        if amount <= 0:
-            logger.warning(f"{symbol} 下单数量过小，跳过（amount={amount}）")
-            return None
-        contract_size = float(self.ex.market(symbol).get("contractSize") or 1)
-        contracts = amount / contract_size if contract_size > 0 else amount
+        market = self.ex.market(symbol)
+        contract_size = float(market.get("contractSize") or 1)
+        if is_close:
+            if amount <= 0:
+                return None
+            contracts = amount / contract_size if contract_size > 0 else amount
+        else:
+            amount = self._precision_amount(symbol, amount)
+            if amount <= 0:
+                logger.warning(f"{symbol} 下单数量过小，跳过（amount={amount}）")
+                return None
+            contracts = amount / contract_size if contract_size > 0 else amount
         params = self._build_params(pos_side)
         order = self.ex.create_order(symbol, "market", side, contracts, None, params)
         logger.info(f"[模拟盘下单] {symbol} {side} {amount}({contracts}张) @市价 | posSide={pos_side or 'net'}")
@@ -173,10 +182,10 @@ class OkxExchange:
         return self._create_market_order(symbol, "sell", amount, "short")
 
     def close_long(self, symbol: str, amount: float) -> Optional[dict]:
-        return self._create_market_order(symbol, "sell", amount, "long")
+        return self._create_market_order(symbol, "sell", amount, "long", is_close=True)
 
     def close_short(self, symbol: str, amount: float) -> Optional[dict]:
-        return self._create_market_order(symbol, "buy", amount, "short")
+        return self._create_market_order(symbol, "buy", amount, "short", is_close=True)
 
     def close_all(self, symbol: str):
         """紧急平仓：按当前持仓方向全平。"""
