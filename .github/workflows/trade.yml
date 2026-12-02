@@ -30,7 +30,7 @@ jobs:
       GRID_ANCHOR_MODE: kline_median
       GRID_ANCHOR_LOOKBACK: 24
       MAX_SINGLE_LOSS_PCT: 0.2
-      MAX_DAILY_LOSS_PCT: 0.05
+      MAX_DAILY_LOSS_PCT: 0.10
       MAX_POSITIONS: 3
       MAX_DAILY_ORDERS: 50
       SIMULATED: true
