@@ -45,7 +45,7 @@ class Engine:
                     self.risk.record_order()
             return
 
-        # 同向调仓
+        # 同向调仓：目标 > 当前 -> 加仓差额；目标 < 当前 -> 平掉差额
         if cur_side == signal.side:
             diff = signal.amount - cur_amount
             if abs(diff) <= cur_amount * REBALANCE_TOL:
@@ -56,8 +56,12 @@ class Engine:
             if not ok:
                 logger.warning(f"{symbol} 调仓被风控拦截: {why}")
                 return
-            order = (self.exchange.close_long(symbol, abs(diff)) if signal.side == "long"
-                     else self.exchange.close_short(symbol, abs(diff)))
+            if diff > 0:
+                order = (self.exchange.open_long(symbol, abs(diff)) if signal.side == "long"
+                         else self.exchange.open_short(symbol, abs(diff)))
+            else:
+                order = (self.exchange.close_long(symbol, abs(diff)) if signal.side == "long"
+                         else self.exchange.close_short(symbol, abs(diff)))
             if order:
                 self.risk.record_order()
             return
