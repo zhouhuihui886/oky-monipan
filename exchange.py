@@ -149,13 +149,19 @@ class OkxExchange:
 
     def _create_market_order(self, symbol: str, side: str, amount: float,
                              pos_side: Optional[str] = None) -> Optional[dict]:
+        """amount 为基础币数量（如 ETH 个数）。ccxt okx 的 create_order amount
+        单位是合约张数（sz），必须先做 基础币 -> 张数 换算，否则名义价值会
+        按 contractSize 缩小（曾导致 0.3 ETH 变 0.03 ETH 的 10 倍缩量）。
+        """
         amount = self._precision_amount(symbol, amount)
         if amount <= 0:
             logger.warning(f"{symbol} 下单数量过小，跳过（amount={amount}）")
             return None
+        contract_size = float(self.ex.market(symbol).get("contractSize") or 1)
+        contracts = amount / contract_size if contract_size > 0 else amount
         params = self._build_params(pos_side)
-        order = self.ex.create_order(symbol, "market", side, amount, None, params)
-        logger.info(f"[模拟盘下单] {symbol} {side} {amount} @市价 | posSide={pos_side or 'net'}")
+        order = self.ex.create_order(symbol, "market", side, contracts, None, params)
+        logger.info(f"[模拟盘下单] {symbol} {side} {amount}({contracts}张) @市价 | posSide={pos_side or 'net'}")
         return order
 
     def open_long(self, symbol: str, amount: float) -> Optional[dict]:
