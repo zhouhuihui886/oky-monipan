@@ -77,7 +77,7 @@ class Config:
     #   current      = 用首次运行时的现价（本地常驻进程默认）
     #   kline_median = 用最近N根K线收盘价中位数（云端定时推荐，无状态、各轮一致）
     #   fixed        = 用 GRID_ANCHORS 里写死的固定价
-    grid_anchor_mode: str = field(default_factory=lambda: _get("GRID_ANCHOR_MODE", "current").lower())
+    grid_anchor_mode: str = field(default_factory=lambda: _get("GRID_ANCHOR_MODE", "kline_median").lower())
     grid_anchor_lookback: int = field(default_factory=lambda: _get_int("GRID_ANCHOR_LOOKBACK", 24))
     grid_anchors: dict = field(default_factory=lambda: _parse_anchors(_get("GRID_ANCHORS", "")))
 
