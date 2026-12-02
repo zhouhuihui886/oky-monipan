@@ -1,0 +1,61 @@
+name: OKX 模拟盘自动交易
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  trade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    env:
+      OKX_API_KEY: ${{ secrets.OKX_API_KEY }}
+      OKX_API_SECRET: ${{ secrets.OKX_API_SECRET }}
+      OKX_API_PASSPHRASE: ${{ secrets.OKX_API_PASSPHRASE }}
+      SYMBOLS: BTC/USDT:USDT,ETH/USDT:USDT,SOL/USDT:USDT
+      STRATEGY: grid
+      TIMEFRAME: 5m
+      OHLCV_LIMIT: 100
+      POS_MODE: net
+      LEVERAGE: 3
+      ORDER_NOTIONAL_USDT: 500
+      GRID_RANGE_PCT: 0.05
+      GRID_NUM: 10
+      GRID_DO_SHORT: true
+      GRID_ANCHOR_MODE: kline_median
+      GRID_ANCHOR_LOOKBACK: 24
+      MAX_SINGLE_LOSS_PCT: 0.02
+      MAX_DAILY_LOSS_PCT: 0.05
+      MAX_POSITIONS: 3
+      MAX_DAILY_ORDERS: 50
+      SIMULATED: true
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 设置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 安装依赖
+        run: pip install -r requirements.txt
+
+      - name: 校验凭证
+        run: |
+          if [ -z "$OKX_API_KEY" ]; then echo "ERROR: OKX_API_KEY 未配置，请在仓库 Secrets 中添加"; exit 1; fi
+          echo "凭证已就绪"
+
+      - name: 执行一轮交易扫描
+        run: python main.py once
+
+      - name: 上传运行日志（便于排查）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trader-log-${{ github.run_number }}
+          path: trader.log
+          retention-days: 7
