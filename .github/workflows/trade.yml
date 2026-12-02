@@ -1,16 +1,36 @@
 name: OKX 模拟盘自动交易
 
-# 定时触发：每 5 分钟执行一次（cron 使用 UTC 时间，与北京时间差 8 小时）
-# 避开整点分钟（GitHub 调度器整点负载最高，官方建议偏移），故从 2 分钟起
+# 触发方式：
+# 1. workflow_dispatch（默认 mode=once）：单次扫描一轮
+# 2. workflow_dispatch（mode=loop）：连续循环约5小时40分钟，每5分钟一轮；
+#    循环结束自动重新 dispatch mode=loop 无缝续链，绕开 GitHub schedule 调度器不可靠的问题
+# 3. schedule 保留作为兜底（GitHub 调度器当前长期不派活）
 on:
   schedule:
     - cron: '2,7,12,17,22,27,32,37,42,47,52,57 * * * *'
-  workflow_dispatch:  # 允许在网页手动点按钮触发，方便测试
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '运行模式: once=单次扫描, loop=连续循环并自动续链'
+        required: false
+        default: 'once'
+        type: choice
+        options:
+          - once
+          - loop
+
+permissions:
+  actions: write  # 允许循环结束时用 GITHUB_TOKEN 重新 dispatch 自己续链
+
+# 同一时刻只允许一个交易 job 排队执行，避免 loop 与手动 once 重叠
+concurrency:
+  group: oky-trade
+  cancel-in-progress: false
 
 jobs:
   trade:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 350  # 循环340分钟，留10分钟余量（GitHub 托管 runner 单 job 上限6小时）
 
     # 所有配置通过环境变量注入，不生成 .env 文件，避免特殊字符和凭证落盘
     env:
@@ -52,8 +72,32 @@ jobs:
           if [ -z "$OKX_API_KEY" ]; then echo "ERROR: OKX_API_KEY 未配置，请在仓库 Secrets 中添加"; exit 1; fi
           echo "凭证已就绪"
 
-      - name: 执行一轮交易扫描
-        run: python main.py once
+      - name: 执行交易（loop 模式连续运行约5小时40分钟，每5分钟一轮）
+        run: |
+          MODE="${{ github.event.inputs.mode || 'once' }}"
+          echo "运行模式: $MODE"
+          if [ "$MODE" = "loop" ]; then
+            END=$((SECONDS + 20400))
+            while [ $SECONDS -lt $END ]; do
+              echo "=== $(date -u '+%F %T') UTC 开始一轮扫描 ==="
+              python main.py once || echo "本轮执行异常，继续下一轮"
+              sleep 260
+            done
+            echo "循环时间到，准备续链"
+          else
+            python main.py once
+          fi
+
+      - name: 循环结束自动续链（重新 dispatch loop）
+        # 仅在正常跑完或失败时续链；手动取消则不续链，方便人工叫停
+        if: (success() || failure()) && github.event.inputs.mode == 'loop'
+        run: |
+          curl -sS -X POST \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/trade.yml/dispatches" \
+            -d '{"ref":"main","inputs":{"mode":"loop"}}'
+          echo "已发起下一棒续链（mode=loop）"
 
       - name: 上传运行日志（便于排查）
         if: always()
