@@ -1,0 +1,167 @@
+"""OKX 模拟盘交易所封装：基于 ccxt，统一处理模拟盘开关、下单、持仓与精度。"""
+import logging
+import math
+import time
+from typing import Optional, Dict, List
+
+import ccxt
+
+from config import Config
+
+logger = logging.getLogger(__name__)
+
+
+class OkxExchange:
+    """OKX 永续合约模拟盘交易封装。
+
+    安全要点：
+    - 实例化后第一件事就是 set_sandbox_mode(True)，请求头带 x-simulated-trading: 1
+    - 本类没有任何切换到实盘的接口（config.simulated 恒为 True）
+    """
+
+    def __init__(self, config: Config):
+        self.config = config
+        self.ex = ccxt.okx({
+            "apiKey": config.api_key,
+            "secret": config.api_secret,
+            "password": config.api_passphrase,
+            "enableRateLimit": True,
+            "timeout": 20000,
+            "options": {"defaultType": "swap"},
+        })
+        # 关键：必须在任何其他调用之前启用模拟盘
+        self.ex.set_sandbox_mode(True)
+        self.ex.load_markets()
+        self._leverage_set: set = set()
+        logger.info("OKX 模拟盘初始化完成（x-simulated-trading: 1）")
+
+    # ---------- 只读查询 ----------
+
+    def fetch_ohlcv(self, symbol: str, timeframe: str, limit: int) -> List[list]:
+        bars = self.ex.fetch_ohlcv(symbol, timeframe, limit=limit)
+        if not bars or len(bars) < 2:
+            raise RuntimeError(f"{symbol} 获取 K 线失败或数据不足")
+        return bars
+
+    def get_ticker_price(self, symbol: str) -> float:
+        ticker = self.ex.fetch_ticker(symbol)
+        price = ticker.get("last") or ticker.get("close")
+        if not price:
+            raise RuntimeError(f"{symbol} 无法获取最新价")
+        return float(price)
+
+    def get_equity(self) -> float:
+        """账户 USDT 权益。"""
+        balance = self.ex.fetch_balance()
+        usdt = balance.get("USDT", {})
+        total = usdt.get("total") or balance.get("total", {}).get("USDT") or 0
+        return float(total)
+
+    def get_position(self, symbol: str) -> Dict:
+        """返回统一持仓结构：{'side': long/short/flat, 'amount': 基础币数量}。"""
+        positions = self.ex.fetch_positions([symbol])
+        for p in positions:
+            if p.get("symbol") != symbol:
+                continue
+            amount = abs(float(p.get("amount") or 0))
+            if amount <= 0:
+                # 兼容合约张数字段
+                contracts = abs(float(p.get("contracts") or 0))
+                contract_size = float((self.ex.market(symbol).get("contractSize") or 1))
+                amount = contracts * contract_size
+            if amount > 1e-9:
+                return {"side": p.get("side", "long"), "amount": amount}
+        return {"side": "flat", "amount": 0.0}
+
+    def get_all_positions(self) -> List[Dict]:
+        result = []
+        for symbol in self.config.symbols:
+            pos = self.get_position(symbol)
+            if pos["side"] != "flat":
+                result.append({"symbol": symbol, **pos})
+        return result
+
+    # ---------- 交易操作 ----------
+
+    def ensure_leverage(self, symbol: str):
+        """为品种设置杠杆（每个品种只设一次）。"""
+        if symbol in self._leverage_set:
+            return
+        try:
+            self.ex.set_leverage(self.config.leverage, symbol)
+            self._leverage_set.add(symbol)
+            logger.info(f"{symbol} 杠杆设置为 {self.config.leverage}x")
+        except ccxt.BaseError as e:
+            # 部分账户不允许 API 改杠杆，已在网页端设置时忽略
+            logger.warning(f"{symbol} 设置杠杆失败（可能已在网页端设置）: {e}")
+
+    def _precision_amount(self, symbol: str, amount: float) -> float:
+        """按合约张数向上取整到合法最小单位。
+
+        ccxt 的 amount_to_precision 对低于最小精度的数量会直接抛 InvalidOrder，
+        因此这里先按 contractSize 向上取整，避免小额订单下单失败或静默跳过。
+        同时限制放大倍数，防止名义价值被放大到远超配置值。
+        """
+        if amount <= 0:
+            return 0.0
+        market = self.ex.market(symbol)
+        limits = (market.get("limits", {}).get("amount", {}) or {})
+        min_amount = float(limits.get("min") or 0)
+        step = float(market.get("contractSize") or min_amount or 0)
+
+        if step > 0:
+            contracts = math.ceil(amount / step - 1e-9)
+            new_amount = contracts * step
+            if new_amount < min_amount:
+                new_amount = min_amount
+            if amount > 0 and new_amount / amount > 3:
+                logger.warning(
+                    f"{symbol} 目标数量 {amount:.6f} 需放大 {new_amount/amount:.1f} 倍才达最小张数，"
+                    f"超过3倍上限，跳过下单"
+                )
+                return 0.0
+            if new_amount > amount * 1.01:
+                logger.info(f"{symbol} 数量按合约张数向上取整: {amount:.6f} -> {new_amount:.6f}")
+            amount = new_amount
+        return float(self.ex.amount_to_precision(symbol, amount))
+
+    def _build_params(self, pos_side: Optional[str]) -> dict:
+        """双向持仓模式需要 posSide；单向持仓模式不传。"""
+        params = {}
+        if self.config.pos_mode == "hedge" and pos_side:
+            params["posSide"] = pos_side
+        return params
+
+    def _create_market_order(self, symbol: str, side: str, amount: float,
+                             pos_side: Optional[str] = None) -> Optional[dict]:
+        amount = self._precision_amount(symbol, amount)
+        if amount <= 0:
+            logger.warning(f"{symbol} 下单数量过小，跳过（amount={amount}）")
+            return None
+        params = self._build_params(pos_side)
+        order = self.ex.create_order(symbol, "market", side, amount, None, params)
+        logger.info(f"[模拟盘下单] {symbol} {side} {amount} @市价 | posSide={pos_side or 'net'}")
+        return order
+
+    def open_long(self, symbol: str, amount: float) -> Optional[dict]:
+        self.ensure_leverage(symbol)
+        return self._create_market_order(symbol, "buy", amount, "long")
+
+    def open_short(self, symbol: str, amount: float) -> Optional[dict]:
+        self.ensure_leverage(symbol)
+        return self._create_market_order(symbol, "sell", amount, "short")
+
+    def close_long(self, symbol: str, amount: float) -> Optional[dict]:
+        return self._create_market_order(symbol, "sell", amount, "long")
+
+    def close_short(self, symbol: str, amount: float) -> Optional[dict]:
+        return self._create_market_order(symbol, "buy", amount, "short")
+
+    def close_all(self, symbol: str):
+        """紧急平仓：按当前持仓方向全平。"""
+        pos = self.get_position(symbol)
+        if pos["side"] == "long":
+            return self.close_long(symbol, pos["amount"])
+        elif pos["side"] == "short":
+            return self.close_short(symbol, pos["amount"])
+        return None
