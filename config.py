@@ -66,6 +66,8 @@ class Config:
     # 仓位
     # 持仓模式：net=单向持仓（默认），hedge=双向持仓
     pos_mode: str = field(default_factory=lambda: _get("POS_MODE", "net").lower())
+    # 保证金模式：cross=全仓（默认），isolated=逐仓
+    margin_mode: str = field(default_factory=lambda: _get("MARGIN_MODE", "cross").lower())
     leverage: int = field(default_factory=lambda: _get_int("LEVERAGE", 3))
     order_notional: float = field(default_factory=lambda: _get_float("ORDER_NOTIONAL_USDT", 500))
 
@@ -88,6 +90,22 @@ class Config:
     atr_period: int = field(default_factory=lambda: _get_int("ATR_PERIOD", 14))
     atr_stop_mult: float = field(default_factory=lambda: _get_float("ATR_STOP_MULT", 2.0))
 
+    # 均线排列策略（ma）：MA5/10/20/60/120 + 放量突破
+    # 中大阳/阴线定义：实体涨跌幅 >= ma_big_body_pct
+    ma_big_body_pct: float = field(default_factory=lambda: _get_float("MA_BIG_BODY_PCT", 0.01))
+    # 量能确认：当根成交量 >= 前 ma_vol_lookback 根均量 × ma_vol_mult
+    ma_vol_mult: float = field(default_factory=lambda: _get_float("MA_VOL_MULT", 2.0))
+    ma_vol_lookback: int = field(default_factory=lambda: _get_int("MA_VOL_LOOKBACK", 20))
+    # 硬止损：多头 MA120×(1-ma_stop_below)，空头 MA120×(1+ma_stop_below)
+    ma_stop_below: float = field(default_factory=lambda: _get_float("MA_STOP_BELOW", 0.025))
+    # 横盘判定：持仓 >= ma_flat_bars 根K线 且 价格偏离入场价 <= ma_flat_tolerance
+    ma_flat_bars: int = field(default_factory=lambda: _get_int("MA_FLAT_BARS", 5))
+    ma_flat_tolerance: float = field(default_factory=lambda: _get_float("MA_FLAT_TOLERANCE", 0.005))
+    # 全局风险预算：所有仓位止损金额总和 <= equity × ma_global_risk_pct
+    ma_global_risk_pct: float = field(default_factory=lambda: _get_float("MA_GLOBAL_RISK_PCT", 0.10))
+    # 单仓风险占用的估计值（其他持仓的止损金额按名义 × 此比例估算）
+    ma_est_risk_per_pos: float = field(default_factory=lambda: _get_float("MA_EST_RISK_PER_POS", 0.05))
+
     # 风控
     max_single_loss_pct: float = field(default_factory=lambda: _get_float("MAX_SINGLE_LOSS_PCT", 0.02))
     max_daily_loss_pct: float = field(default_factory=lambda: _get_float("MAX_DAILY_LOSS_PCT", 0.05))
@@ -106,10 +124,10 @@ class Config:
             )
         if not self.symbols:
             raise ValueError("SYMBOLS 不能为空")
-        if self.strategy not in ("grid", "trend"):
-            raise ValueError(f"不支持的策略: {self.strategy}，可选 grid / trend")
-        if self.leverage < 1 or self.leverage > 20:
-            raise ValueError("LEVERAGE 应在 1~20 之间")
+        if self.strategy not in ("grid", "trend", "ma"):
+            raise ValueError(f"不支持的策略: {self.strategy}，可选 grid / trend / ma")
+        if self.leverage < 1 or self.leverage > 50:
+            raise ValueError("LEVERAGE 应在 1~50 之间")
         if self.order_notional <= 0:
             raise ValueError("ORDER_NOTIONAL_USDT 必须大于 0")
         if self.grid_num < 2:

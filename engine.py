@@ -39,8 +39,8 @@ class Engine:
         # 平仓
         if signal.side == "flat":
             if cur_side != "flat":
-                order = (self.exchange.close_long(symbol, cur_amount) if cur_side == "long"
-                         else self.exchange.close_short(symbol, cur_amount))
+                order = (self.exchange.close_long(symbol, cur_amount, tag=signal.tag) if cur_side == "long"
+                         else self.exchange.close_short(symbol, cur_amount, tag=signal.tag))
                 if order:
                     self.risk.record_order()
             return
@@ -57,19 +57,19 @@ class Engine:
                 logger.warning(f"{symbol} 调仓被风控拦截: {why}")
                 return
             if diff > 0:
-                order = (self.exchange.open_long(symbol, abs(diff)) if signal.side == "long"
-                         else self.exchange.open_short(symbol, abs(diff)))
+                order = (self.exchange.open_long(symbol, abs(diff), tag=signal.tag) if signal.side == "long"
+                         else self.exchange.open_short(symbol, abs(diff), tag=signal.tag))
             else:
-                order = (self.exchange.close_long(symbol, abs(diff)) if signal.side == "long"
-                         else self.exchange.close_short(symbol, abs(diff)))
+                order = (self.exchange.close_long(symbol, abs(diff), tag=signal.tag) if signal.side == "long"
+                         else self.exchange.close_short(symbol, abs(diff), tag=signal.tag))
             if order:
                 self.risk.record_order()
             return
 
         # 反向：先平旧仓，再开新仓
         if cur_side != "flat":
-            close_order = (self.exchange.close_long(symbol, cur_amount) if cur_side == "long"
-                           else self.exchange.close_short(symbol, cur_amount))
+            close_order = (self.exchange.close_long(symbol, cur_amount, tag=signal.tag) if cur_side == "long"
+                           else self.exchange.close_short(symbol, cur_amount, tag=signal.tag))
             if close_order:
                 self.risk.record_order()
             time.sleep(1)
@@ -79,8 +79,8 @@ class Engine:
         if not ok:
             logger.warning(f"{symbol} 开仓被风控拦截: {why}")
             return
-        order = (self.exchange.open_long(symbol, signal.amount) if signal.side == "long"
-                 else self.exchange.open_short(symbol, signal.amount))
+        order = (self.exchange.open_long(symbol, signal.amount, tag=signal.tag) if signal.side == "long"
+                 else self.exchange.open_short(symbol, signal.amount, tag=signal.tag))
         if order:
             self.risk.record_order()
 

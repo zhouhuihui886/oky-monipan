@@ -16,6 +16,8 @@ class Signal:
     side: str
     amount: float = 0.0
     reason: str = ""
+    # 订单标记（如 MACUT=横盘减仓单），透传给交易所，用于无状态识别减仓历史
+    tag: str = ""
 
 
 class Strategy:

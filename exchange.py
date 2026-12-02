@@ -73,7 +73,9 @@ class OkxExchange:
         return float(total)
 
     def get_position(self, symbol: str) -> Dict:
-        """返回统一持仓结构：{'side': long/short/flat, 'amount': 基础币数量}。"""
+        """返回统一持仓结构：
+        {'side': long/short/flat, 'amount': 基础币数量, 'entry': 开仓均价, 'since': 开仓时间ms}
+        """
         positions = self.ex.fetch_positions([symbol])
         for p in positions:
             if p.get("symbol") != symbol:
@@ -85,8 +87,11 @@ class OkxExchange:
                 contract_size = float((self.ex.market(symbol).get("contractSize") or 1))
                 amount = contracts * contract_size
             if amount > 1e-9:
-                return {"side": p.get("side", "long"), "amount": amount}
-        return {"side": "flat", "amount": 0.0}
+                entry = float(p.get("entryPrice") or 0)
+                since = int(p.get("timestamp") or 0)
+                return {"side": p.get("side", "long"), "amount": amount,
+                        "entry": entry, "since": since}
+        return {"side": "flat", "amount": 0.0, "entry": 0.0, "since": 0}
 
     def get_all_positions(self) -> List[Dict]:
         result = []
@@ -96,19 +101,50 @@ class OkxExchange:
                 result.append({"symbol": symbol, **pos})
         return result
 
+    CUT_TAG = "MACUT"
+
+    def has_cut_tag(self, symbol: str, since_ms: int = 0) -> bool:
+        """查询该品种自 since_ms 之后是否存在带减仓标记(MACUT)的已成交订单。
+        用于无状态判断"本次持仓周期内是否已执行过横盘减仓"。
+        查询失败时保守返回 False（可能重复减仓，但不会漏减）。
+        """
+        try:
+            orders = self.ex.fetch_closed_orders(symbol, limit=50)
+            for o in orders:
+                info = o.get("info") or {}
+                tag = o.get("tag") or info.get("tag")
+                if tag != self.CUT_TAG:
+                    continue
+                ts = int(o.get("timestamp") or 0)
+                if ts >= since_ms:
+                    return True
+            return False
+        except Exception as e:
+            logger.warning(f"{symbol} 查询减仓标记失败（按未减仓处理）: {e}")
+            return False
+
     # ---------- 交易操作 ----------
 
-    def ensure_leverage(self, symbol: str):
-        """为品种设置杠杆（每个品种只设一次）。"""
-        if symbol in self._leverage_set:
+    def ensure_leverage(self, symbol: str, pos_side: Optional[str] = None):
+        """为品种设置杠杆（每个品种每方向只设一次）。
+        逐仓模式需要指定 mgnMode；双向持仓下逐仓还需 posSide。
+        """
+        key = (symbol, pos_side or "net")
+        if key in self._leverage_set:
             return
+        base_params = {}
+        if self.config.margin_mode == "isolated":
+            base_params["mgnMode"] = "isolated"
+        if self.is_hedge and pos_side:
+            base_params["posSide"] = pos_side
         try:
-            self.ex.set_leverage(self.config.leverage, symbol)
-            self._leverage_set.add(symbol)
-            logger.info(f"{symbol} 杠杆设置为 {self.config.leverage}x")
+            self.ex.set_leverage(self.config.leverage, symbol, base_params)
+            self._leverage_set.add(key)
+            logger.info(f"{symbol} 杠杆设置为 {self.config.leverage}x ({self.config.margin_mode})")
         except ccxt.BaseError as e:
             # 部分账户不允许 API 改杠杆，已在网页端设置时忽略
             logger.warning(f"{symbol} 设置杠杆失败（可能已在网页端设置）: {e}")
+            self._leverage_set.add(key)
 
     def _precision_amount(self, symbol: str, amount: float) -> float:
         """按合约张数向上取整到合法最小单位。
@@ -140,15 +176,20 @@ class OkxExchange:
             amount = new_amount
         return float(self.ex.amount_to_precision(symbol, amount))
 
-    def _build_params(self, pos_side: Optional[str]) -> dict:
-        """双向持仓模式需要 posSide；单向持仓模式不传。使用自动检测结果。"""
+    def _build_params(self, pos_side: Optional[str], tag: Optional[str] = None) -> dict:
+        """双向持仓模式需要 posSide；逐仓模式需要 tdMode；tag 用于订单标记。"""
         params = {}
         if self.is_hedge and pos_side:
             params["posSide"] = pos_side
+        if self.config.margin_mode == "isolated":
+            params["tdMode"] = "isolated"
+        if tag:
+            params["tag"] = tag
         return params
 
     def _create_market_order(self, symbol: str, side: str, amount: float,
-                             pos_side: Optional[str] = None, is_close: bool = False) -> Optional[dict]:
+                             pos_side: Optional[str] = None, is_close: bool = False,
+                             tag: Optional[str] = None) -> Optional[dict]:
         """amount 为基础币数量（如 ETH 个数）。ccxt okx 的 create_order amount
         单位是合约张数（sz），必须先做 基础币 -> 张数 换算，否则名义价值会
         按 contractSize 缩小（曾导致 0.3 ETH 变 0.03 ETH 的 10 倍缩量）。
@@ -168,24 +209,25 @@ class OkxExchange:
                 logger.warning(f"{symbol} 下单数量过小，跳过（amount={amount}）")
                 return None
             contracts = amount / contract_size if contract_size > 0 else amount
-        params = self._build_params(pos_side)
+        params = self._build_params(pos_side, tag)
         order = self.ex.create_order(symbol, "market", side, contracts, None, params)
-        logger.info(f"[模拟盘下单] {symbol} {side} {amount}({contracts}张) @市价 | posSide={pos_side or 'net'}")
+        logger.info(f"[模拟盘下单] {symbol} {side} {amount:.6f}({contracts}张) @市价 | "
+                    f"posSide={pos_side or 'net'} tdMode={self.config.margin_mode} tag={tag or '-'}")
         return order
 
-    def open_long(self, symbol: str, amount: float) -> Optional[dict]:
-        self.ensure_leverage(symbol)
-        return self._create_market_order(symbol, "buy", amount, "long")
+    def open_long(self, symbol: str, amount: float, tag: Optional[str] = None) -> Optional[dict]:
+        self.ensure_leverage(symbol, "long")
+        return self._create_market_order(symbol, "buy", amount, "long", tag=tag)
 
-    def open_short(self, symbol: str, amount: float) -> Optional[dict]:
-        self.ensure_leverage(symbol)
-        return self._create_market_order(symbol, "sell", amount, "short")
+    def open_short(self, symbol: str, amount: float, tag: Optional[str] = None) -> Optional[dict]:
+        self.ensure_leverage(symbol, "short")
+        return self._create_market_order(symbol, "sell", amount, "short", tag=tag)
 
-    def close_long(self, symbol: str, amount: float) -> Optional[dict]:
-        return self._create_market_order(symbol, "sell", amount, "long", is_close=True)
+    def close_long(self, symbol: str, amount: float, tag: Optional[str] = None) -> Optional[dict]:
+        return self._create_market_order(symbol, "sell", amount, "long", is_close=True, tag=tag)
 
-    def close_short(self, symbol: str, amount: float) -> Optional[dict]:
-        return self._create_market_order(symbol, "buy", amount, "short", is_close=True)
+    def close_short(self, symbol: str, amount: float, tag: Optional[str] = None) -> Optional[dict]:
+        return self._create_market_order(symbol, "buy", amount, "short", is_close=True, tag=tag)
 
     def close_all(self, symbol: str):
         """紧急平仓：按当前持仓方向全平。"""

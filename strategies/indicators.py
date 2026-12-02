@@ -1,6 +1,21 @@
 """轻量技术指标实现，仅依赖标准库，避免额外安装 numpy/pandas。"""
 
 
+def sma(values: list, period: int) -> list:
+    """简单移动平均线。返回与 values 等长的列表，前面不足 period 的位置为 0。"""
+    out = [0.0] * len(values)
+    if period <= 0:
+        return out
+    running = 0.0
+    for i, v in enumerate(values):
+        running += v
+        if i >= period:
+            running -= values[i - period]
+        if i >= period - 1:
+            out[i] = running / period
+    return out
+
+
 def ema(values: list, period: int) -> list:
     if len(values) < period:
         return values[:]

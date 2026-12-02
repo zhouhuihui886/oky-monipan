@@ -2,10 +2,12 @@
 from strategies.base import Strategy, Signal
 from strategies.grid import GridStrategy
 from strategies.trend import TrendStrategy
+from strategies.ma_rank import MaRankStrategy
 
 STRATEGY_REGISTRY = {
     "grid": GridStrategy,
     "trend": TrendStrategy,
+    "ma": MaRankStrategy,
 }
 
 
