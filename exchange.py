@@ -33,7 +33,22 @@ class OkxExchange:
         self.ex.set_sandbox_mode(True)
         self.ex.load_markets()
         self._leverage_set: set = set()
+        # 自动检测账户持仓模式（单向 net / 双向 long_short_mode），
+        # 不再依赖 .env 手填——填错会导致下单报 posSide error。
+        self.is_hedge = self._detect_hedge_mode()
         logger.info("OKX 模拟盘初始化完成（x-simulated-trading: 1）")
+
+    def _detect_hedge_mode(self) -> bool:
+        """读取账户真实持仓模式，双向返回 True。检测失败时回退到配置文件。"""
+        try:
+            cfg = self.ex.privateGetAccountConfig()["data"][0]
+            pos_mode = cfg.get("posMode")
+            is_hedge = pos_mode == "long_short_mode"
+            logger.info(f"账户持仓模式自动检测: {pos_mode} -> {'双向' if is_hedge else '单向'}")
+            return is_hedge
+        except Exception as e:
+            logger.warning(f"持仓模式自动检测失败，回退配置值: {e}")
+            return self.config.pos_mode == "hedge"
 
     # ---------- 只读查询 ----------
 
@@ -126,9 +141,9 @@ class OkxExchange:
         return float(self.ex.amount_to_precision(symbol, amount))
 
     def _build_params(self, pos_side: Optional[str]) -> dict:
-        """双向持仓模式需要 posSide；单向持仓模式不传。"""
+        """双向持仓模式需要 posSide；单向持仓模式不传。使用自动检测结果。"""
         params = {}
-        if self.config.pos_mode == "hedge" and pos_side:
+        if self.is_hedge and pos_side:
             params["posSide"] = pos_side
         return params
 
