@@ -1,4 +1,4 @@
-"""均线排列策略（用户自定义 v2）：MA5/10/20/60/120 + 放量突破 + 三级止盈。
+"""均线排列策略（用户自定义 v2.1）：MA5/10/20/60/120 + 放量突破 + 三级止盈。
 
 ## 开仓条件（全部满足）
 1. 大周期立场（v2 新逻辑，不再要求五线依次排列）：
@@ -10,7 +10,10 @@
 2. 发散：短线集体与 MA60 的间距在扩大（趋势强化）
 3. 实体：15分钟 K 线实体涨跌幅 >= ma_big_body_pct
 4. 量能：当根成交量 >= 前 ma_vol_lookback 根均量 × ma_vol_mult
-5. 所有信号均基于【已收盘】K 线，收盘确认后才生效
+5. 实体收盘位置（v2.1 新增）：15分钟 K 线实体【收盘价】
+   - 做多：必须收在全部五条均线之上（last_close > max(五线)）
+   - 做空：必须收在全部五条均线之下（last_close < min(五线)）
+6. 所有信号均基于【已收盘】K 线，收盘确认后才生效
 
 ## 持仓管理（三级止盈，v2）
 - 第1级：横盘 >= ma_flat_bars(10) 根K线且贴近入场价 -> 减半（tag=MACUT1）
@@ -101,21 +104,33 @@ class MaRankStrategy(Strategy):
         avg_vol = (sum(vols[-1 - lookback:-1]) / lookback) if len(vols) > lookback else 0
         vol_burst = avg_vol > 0 and vols[-1] >= self.config.ma_vol_mult * avg_vol
 
+        # 实体收盘位置（v2.1）：做多收盘须站上全部五线，做空收盘须跌破全部五线
+        five_max = max(m5, m10, m20, m60, m120)
+        five_min = min(m5, m10, m20, m60, m120)
+        close_above_five = last_close > five_max
+        close_below_five = last_close < five_min
+
         base_reason = (
             f"MA5={m5:.2f} MA10={m10:.2f} MA20={m20:.2f} MA60={m60:.2f} MA120={m120:.2f} "
-            f"实体={body_pct*100:.2f}% 量比={vols[-1]/avg_vol:.1f}x" if avg_vol > 0 else "均量=0"
+            f"实体={body_pct*100:.2f}% 量比={vols[-1]/avg_vol:.1f}x "
+            f"收盘={'站上五线' if close_above_five else ('跌破五线' if close_below_five else '五线内')}"
+            if avg_vol > 0 else "均量=0"
         )
 
-        if bull and diverge_up and big_bull and vol_burst:
+        if bull and diverge_up and big_bull and vol_burst and close_above_five:
             return self._entry_signal(symbol, "long", equity, m120, base_reason)
-        if bear and diverge_down and big_bear and vol_burst:
+        if bear and diverge_down and big_bear and vol_burst and close_below_five:
             return self._entry_signal(symbol, "short", equity, m120, base_reason)
 
         why = []
         if bull:
             why.append("三线集体在60上方" + ("" if diverge_up else "(未发散)"))
+            if not close_above_five:
+                why.append("收盘未站上五线")
         elif bear:
             why.append("三线集体在60下方" + ("" if diverge_down else "(未发散)"))
+            if not close_below_five:
+                why.append("收盘未跌破五线")
         else:
             why.append("无大周期排列")
         return Signal(symbol, "hold", 0, f"{'+'.join(why)} | {base_reason}")
