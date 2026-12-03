@@ -1,10 +1,5 @@
 name: OKX 模拟盘自动交易
 
-# 触发方式：
-# 1. workflow_dispatch（默认 mode=once）：单次扫描一轮
-# 2. workflow_dispatch（mode=loop）：连续循环约5小时40分钟，每5分钟一轮；
-#    循环结束自动重新 dispatch mode=loop 无缝续链，绕开 GitHub schedule 调度器不可靠的问题
-# 3. schedule 保留作为兜底（GitHub 调度器当前长期不派活）
 on:
   schedule:
     - cron: '2,7,12,17,22,27,32,37,42,47,52,57 * * * *'
@@ -20,9 +15,8 @@ on:
           - loop
 
 permissions:
-  actions: write  # 允许循环结束时用 GITHUB_TOKEN 重新 dispatch 自己续链
+  actions: write
 
-# 同一时刻只允许一个交易 job 排队执行，避免 loop 与手动 once 重叠
 concurrency:
   group: oky-trade
   cancel-in-progress: false
@@ -30,25 +24,27 @@ concurrency:
 jobs:
   trade:
     runs-on: ubuntu-latest
-    timeout-minutes: 350  # 循环340分钟，留10分钟余量（GitHub 托管 runner 单 job 上限6小时）
+    timeout-minutes: 350
 
-    # 所有配置通过环境变量注入，不生成 .env 文件，避免特殊字符和凭证落盘
     env:
       OKX_API_KEY: ${{ secrets.OKX_API_KEY }}
       OKX_API_SECRET: ${{ secrets.OKX_API_SECRET }}
       OKX_API_PASSPHRASE: ${{ secrets.OKX_API_PASSPHRASE }}
       SYMBOLS: BTC/USDT:USDT,ETH/USDT:USDT,SOL/USDT:USDT
-      STRATEGY: grid
-      TIMEFRAME: 5m
-      OHLCV_LIMIT: 100
+      STRATEGY: ma
+      TIMEFRAME: 15m
+      OHLCV_LIMIT: 200
       POS_MODE: hedge
-      LEVERAGE: 3
-      ORDER_NOTIONAL_USDT: 5000
-      GRID_RANGE_PCT: 0.05
-      GRID_NUM: 10
-      GRID_DO_SHORT: true
-      GRID_ANCHOR_MODE: kline_median
-      GRID_ANCHOR_LOOKBACK: 24
+      MARGIN_MODE: isolated
+      LEVERAGE: 30
+      MA_BIG_BODY_PCT: 0.01
+      MA_VOL_MULT: 2.0
+      MA_VOL_LOOKBACK: 20
+      MA_STOP_BELOW: 0.025
+      MA_FLAT_BARS: 5
+      MA_FLAT_TOLERANCE: 0.005
+      MA_GLOBAL_RISK_PCT: 0.10
+      MA_EST_RISK_PER_POS: 0.05
       MAX_SINGLE_LOSS_PCT: 0.2
       MAX_DAILY_LOSS_PCT: 0.10
       MAX_POSITIONS: 3
@@ -69,10 +65,10 @@ jobs:
 
       - name: 校验凭证
         run: |
-          if [ -z "$OKX_API_KEY" ]; then echo "ERROR: OKX_API_KEY 未配置，请在仓库 Secrets 中添加"; exit 1; fi
+          if [ -z "$OKX_API_KEY" ]; then echo "ERROR: OKX_API_KEY 未配置"; exit 1; fi
           echo "凭证已就绪"
 
-      - name: 执行交易（loop 模式连续运行约5小时40分钟，每5分钟一轮）
+      - name: 执行交易
         run: |
           MODE="${{ github.event.inputs.mode || 'once' }}"
           echo "运行模式: $MODE"
@@ -88,8 +84,7 @@ jobs:
             python main.py once
           fi
 
-      - name: 循环结束自动续链（重新 dispatch loop）
-        # 仅在正常跑完或失败时续链；手动取消则不续链，方便人工叫停
+      - name: 循环结束自动续链
         if: (success() || failure()) && github.event.inputs.mode == 'loop'
         run: |
           curl -sS -X POST \
@@ -99,7 +94,7 @@ jobs:
             -d '{"ref":"main","inputs":{"mode":"loop"}}'
           echo "已发起下一棒续链（mode=loop）"
 
-      - name: 上传运行日志（便于排查）
+      - name: 上传运行日志
         if: always()
         uses: actions/upload-artifact@v4
         with:
