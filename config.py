@@ -43,6 +43,23 @@ def _parse_anchors(raw: str) -> dict:
     return result
 
 
+def _parse_symbol_weights(raw: str) -> dict:
+    """解析币种风险预算权重，格式：SYMBOL=WEIGHT,SYMBOL=WEIGHT。
+    例如 BTC=4,ETH=3,SOL=3 表示风险预算按 4:3:3 分配。"""
+    result = {}
+    for item in raw.split(","):
+        item = item.strip()
+        if "=" in item:
+            sym, weight = item.split("=", 1)
+            try:
+                w = float(weight.strip())
+                if w > 0:
+                    result[sym.strip()] = w
+            except ValueError:
+                continue
+    return result
+
+
 @dataclass
 class Config:
     # OKX 凭证
@@ -99,12 +116,19 @@ class Config:
     # 硬止损：多头 MA120×(1-ma_stop_below)，空头 MA120×(1+ma_stop_below)
     ma_stop_below: float = field(default_factory=lambda: _get_float("MA_STOP_BELOW", 0.025))
     # 横盘判定：持仓 >= ma_flat_bars 根K线 且 价格偏离入场价 <= ma_flat_tolerance
-    ma_flat_bars: int = field(default_factory=lambda: _get_int("MA_FLAT_BARS", 5))
+    ma_flat_bars: int = field(default_factory=lambda: _get_int("MA_FLAT_BARS", 10))
     ma_flat_tolerance: float = field(default_factory=lambda: _get_float("MA_FLAT_TOLERANCE", 0.005))
     # 全局风险预算：所有仓位止损金额总和 <= equity × ma_global_risk_pct
     ma_global_risk_pct: float = field(default_factory=lambda: _get_float("MA_GLOBAL_RISK_PCT", 0.10))
     # 单仓风险占用的估计值（其他持仓的止损金额按名义 × 此比例估算）
     ma_est_risk_per_pos: float = field(default_factory=lambda: _get_float("MA_EST_RISK_PER_POS", 0.05))
+    # 币种风险预算权重：BTC:ETH:SOL = 4:3:3（默认），即各品种分到的全局预算比例
+    ma_symbol_weights: dict = field(default_factory=lambda: _parse_symbol_weights(
+        _get("MA_SYMBOL_WEIGHTS", "BTC/USDT:USDT=4,ETH/USDT:USDT=3,SOL/USDT:USDT=3")
+    ))
+    # 三级止盈减仓比例：第1级横盘减半、第2级跌破三线再减半（剩余 1/4 仓位）
+    ma_cut1_ratio: float = field(default_factory=lambda: _get_float("MA_CUT1_RATIO", 0.5))
+    ma_cut2_ratio: float = field(default_factory=lambda: _get_float("MA_CUT2_RATIO", 0.5))
 
     # 风控
     max_single_loss_pct: float = field(default_factory=lambda: _get_float("MAX_SINGLE_LOSS_PCT", 0.02))

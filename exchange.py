@@ -101,19 +101,30 @@ class OkxExchange:
                 result.append({"symbol": symbol, **pos})
         return result
 
+    # 三级止盈的两级减仓标记（兼容旧版 MACUT）
     CUT_TAG = "MACUT"
+    CUT_TAG1 = "MACUT1"  # 第1级：横盘N根减半
+    CUT_TAG2 = "MACUT2"  # 第2级：实体跌破/涨破5/10/20三线再减半
 
-    def has_cut_tag(self, symbol: str, since_ms: int = 0) -> bool:
-        """查询该品种自 since_ms 之后是否存在带减仓标记(MACUT)的已成交订单。
-        用于无状态判断"本次持仓周期内是否已执行过横盘减仓"。
+    def has_cut_tag(self, symbol: str, since_ms: int = 0, tag: str = None) -> bool:
+        """查询该品种自 since_ms 之后是否存在指定减仓标记的已成交订单。
+        用于无状态判断"本次持仓周期内该级减仓是否已执行过"。
+        tag=None 时匹配任意 MACUT* 标记（兼容旧逻辑）。
         查询失败时保守返回 False（可能重复减仓，但不会漏减）。
         """
+        target = tag or self.CUT_TAG
         try:
             orders = self.ex.fetch_closed_orders(symbol, limit=50)
             for o in orders:
                 info = o.get("info") or {}
-                tag = o.get("tag") or info.get("tag")
-                if tag != self.CUT_TAG:
+                t = o.get("tag") or info.get("tag")
+                if not t:
+                    continue
+                if tag is None:
+                    matched = t.startswith("MACUT")
+                else:
+                    matched = (t == target)
+                if not matched:
                     continue
                 ts = int(o.get("timestamp") or 0)
                 if ts >= since_ms:
