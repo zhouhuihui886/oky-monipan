@@ -101,38 +101,52 @@ class OkxExchange:
                 result.append({"symbol": symbol, **pos})
         return result
 
-    # 三级止盈的两级减仓标记（兼容旧版 MACUT）
-    CUT_TAG = "MACUT"
-    CUT_TAG1 = "MACUT1"  # 第1级：横盘N根减半
-    CUT_TAG2 = "MACUT2"  # 第2级：实体跌破/涨破5/10/20三线再减半
+    # 减仓/加仓标记（v2.3：减半可无限次重复，故按 tag 计数而非布尔）
+    CUT_TAG = "MACUT"      # 兼容旧版
+    CUT_TAG1 = "MACUT1"    # 新横盘N根减半
+    CUT_TAG2 = "MACUT2"    # 旧版：破5/10/20三线减半（保留兼容）
+    CUT_TAG20 = "MACUT20"  # 新版：实体跌破/涨破 MA20 减半
 
-    def has_cut_tag(self, symbol: str, since_ms: int = 0, tag: str = None) -> bool:
-        """查询该品种自 since_ms 之后是否存在指定减仓标记的已成交订单。
-        用于无状态判断"本次持仓周期内该级减仓是否已执行过"。
-        tag=None 时匹配任意 MACUT* 标记（兼容旧逻辑）。
-        查询失败时保守返回 False（可能重复减仓，但不会漏减）。
-        """
-        target = tag or self.CUT_TAG
+    # 加仓标记
+    CUT_TAG_ADD = "MAADD"  # 趋势中继加仓（浮盈+整理后站上/跌破五线的带量中大K线）
+
+    def _tagged_orders_since(self, symbol: str, since_ms: int = 0) -> list:
+        """返回该品种自 since_ms 之后所有带 MACUT*/MAADD 标记的已成交订单，
+        每项为 (timestamp_ms, tag)。查询失败返回空列表。"""
+        out = []
         try:
-            orders = self.ex.fetch_closed_orders(symbol, limit=50)
+            orders = self.ex.fetch_closed_orders(symbol, limit=100)
             for o in orders:
                 info = o.get("info") or {}
                 t = o.get("tag") or info.get("tag")
-                if not t:
-                    continue
-                if tag is None:
-                    matched = t.startswith("MACUT")
-                else:
-                    matched = (t == target)
-                if not matched:
+                if not t or not (str(t).startswith("MACUT") or str(t) == self.CUT_TAG_ADD):
                     continue
                 ts = int(o.get("timestamp") or 0)
                 if ts >= since_ms:
-                    return True
-            return False
+                    out.append((ts, str(t)))
         except Exception as e:
-            logger.warning(f"{symbol} 查询减仓标记失败（按未减仓处理）: {e}")
-            return False
+            logger.warning(f"{symbol} 查询标记订单失败（按未执行处理）: {e}")
+        return out
+
+    def count_cut_tags(self, symbol: str, since_ms: int = 0, tag: str = None) -> int:
+        """本次持仓周期内指定 tag 的减仓次数（tag=None 统计所有 MACUT*）。
+        用于判断"是否已减过 N 次"。查询失败返回 0（保守：允许继续减）。"""
+        orders = self._tagged_orders_since(symbol, since_ms)
+        if tag is None:
+            return sum(1 for _, t in orders if t.startswith("MACUT"))
+        return sum(1 for _, t in orders if t == tag)
+
+    def last_action_ts(self, symbol: str, since_ms: int = 0) -> int:
+        """本次持仓周期内最后一次减仓/加仓的时间戳（ms），无则回退到 since_ms。
+        用于判断"距上次动作已走够多少根K线"（横盘重新起算/加仓冷却）。"""
+        orders = self._tagged_orders_since(symbol, since_ms)
+        return max((ts for ts, _ in orders), default=since_ms)
+
+    def has_cut_tag(self, symbol: str, since_ms: int = 0, tag: str = None) -> bool:
+        """兼容旧接口：本次持仓周期内是否存在指定减仓标记（等价于次数>0）。"""
+        if tag is None:
+            return self.count_cut_tags(symbol, since_ms) > 0
+        return self.count_cut_tags(symbol, since_ms, tag) > 0
 
     # ---------- 交易操作 ----------
 
