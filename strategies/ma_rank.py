@@ -1,4 +1,4 @@
-"""均线排列策略（用户自定义 v2.2）：MA5/10/20/60/120 + 放量突破 + 3条独立止盈。
+"""均线排列策略（用户自定义 v2.3）：MA5/10/20/60/120 + 放量突破 + 动态止盈/中继加仓。
 
 ## 开仓条件（全部满足）
 1. 大周期立场（v2 新逻辑，不再要求五线依次排列）：
@@ -15,14 +15,16 @@
    - 做空：必须收在全部五条均线之下（last_close < min(五线)）
 6. 所有信号均基于【已收盘】K 线，收盘确认后才生效
 
-## 持仓管理（3条独立止盈，v2.2）
-三条止盈彼此独立，各自只用自己的标记位判断是否已执行，互不依赖：
-- 止盈1（横盘减半）：横盘 >= ma_flat_bars(10) 根K线且贴近入场价 -> 减半（tag=MACUT1）
-- 止盈2（破三线减半）：15分钟【实体(收盘价)】反向跌破/涨破 MA5/10/20 三线
-                      -> 减半（tag=MACUT2），不再要求先执行止盈1；两级可各自独立触发
-- 止盈3（破MA120全平）：15分钟【实体】反向突破 MA120 -> 全部平仓（最高优先级，无条件）
-- 三级可先后各自触发：例如先破三线减半，后续横盘再减半，最后破MA120全部平仓
-- 取消保本损：不再把止损上移到入场价，离场完全交给上面三条规则
+## 持仓管理（动态止盈 + 中继加仓，v2.3）
+所有判断基于【已收盘】15分钟K线，状态从订单 tag 重建（云端无状态）：
+- 全平线：15分钟【实体】反向突破【最新】MA120（随行情滚动）-> 全部平仓，最高优先级
+- 横盘减半（MACUT1）：最近 ma_flat_bars(10) 根收盘价极差 ≤ 容忍度 = 新的横盘
+                     -> 减半；每次重新起算，可无限次重复
+- 破MA20减半（MACUT20）：实体反向跌破/涨破【最新】MA20，且距上次动作走够冷却根数
+                        -> 减半；可无限次重复
+- 中继加仓（MAADD）：浮盈 + 顺方向走过一段 + 上一根在五线内整理 + 本根带量中大实体
+                    站上/跌破五线 -> 加仓到当前仓位的 1.5 倍（可用 MA_ADD_MULTIPLIER 调整）
+- 取消保本损：离场完全交给 MA120 全平 + 两条可重复的减半规则
 
 ## 仓位管理（用户规则）
 - 逐仓 + 高杠杆，单笔止损金额 = 名义 × 止损距离
@@ -32,7 +34,7 @@
 
 ## 无状态说明（云端每轮全新容器）
 所有状态从交易所数据重建：入场价/入场时间来自持仓接口，
-两级减仓历史来自 MACUT1/MACUT2 标记订单，不依赖内存。
+减仓/加仓历史来自 MACUT1/MACUT20/MAADD 标记订单（按次数与时间），不依赖内存。
 """
 import logging
 import math
@@ -72,13 +74,10 @@ class MaRankStrategy(Strategy):
         if ma120[-1] == 0:
             return Signal(symbol, "hold", 0, "均线数据不足")
 
-        # ---------- 持仓管理优先（三级止盈） ----------
-        if position["side"] == "long":
-            return self._manage(symbol, position, "long", price, last_close,
-                                ma5[-1], ma10[-1], ma20[-1], ma60[-1], ma120[-1])
-        if position["side"] == "short":
-            return self._manage(symbol, position, "short", price, last_close,
-                                ma5[-1], ma10[-1], ma20[-1], ma60[-1], ma120[-1])
+        # ---------- 持仓管理优先（动态止盈/加仓） ----------
+        if position["side"] in ("long", "short"):
+            return self._manage(symbol, position, position["side"], price,
+                                closed, ma5, ma10, ma20, ma60, ma120)
 
         # ---------- 开仓信号（v2 排列逻辑） ----------
         m5, m10, m20, m60, m120 = ma5[-1], ma10[-1], ma20[-1], ma60[-1], ma120[-1]
@@ -198,56 +197,103 @@ class MaRankStrategy(Strategy):
             logger.warning(f"计算已占用风险预算失败（按0处理）: {e}")
         return share - occupied
 
-    # ---------- 持仓管理：三级止盈 ----------
+    # ---------- 持仓管理：动态止盈 + 趋势中继加仓（v2.3） ----------
+    #
+    # 设计要点（全部基于【已收盘】K线 + 从订单 tag 重建状态，适配云端无状态）：
+    # 1) MA120 全平：每轮用【最新】MA120（随行情滚动），实体反向突破即全平，最高优先级。
+    # 2) 横盘减半（MACUT1）：最近 ma_flat_bars 根实体收盘价极差 ≤ ma_flat_tolerance 视为
+    #    "新的横盘"，每次重新起算、可无限次触发；靠"距上次减仓已走够 ma_flat_bars 根"防重复。
+    # 3) 破MA20减半（MACUT20）：实体反向跌破/涨破【最新】MA20，可无限次；靠"上次减仓后
+    #    先横盘整理再实体突破"确认，避免一根K线内连续减。
+    # 4) 中继加仓（MAADD）：浮盈 + 顺方向走过一段 + 一段横盘整理 + 整理后第一根
+    #    "站上/跌破五线的带量中大K线"收盘 -> 加仓到当前仓位的 1.5 倍。
+    #    加仓后 last_action_ts 更新，需重新走够根数才会再次加仓。
 
     def _manage(self, symbol: str, position: dict, side: str,
-                price: float, last_close: float,
-                ma5: float, ma10: float, ma20: float, ma60: float, ma120: float) -> Signal:
+                price: float, closed: list,
+                ma5: list, ma10: list, ma20: list, ma60: list, ma120: list) -> Signal:
         entry = float(position.get("entry") or 0)
         since = int(position.get("since") or 0)
         amount = float(position.get("amount") or 0)
+        last_close = float(closed[-1][4])
 
-        cut1 = self.exchange.has_cut_tag(symbol, since, self.exchange.CUT_TAG1)
-        cut2 = self.exchange.has_cut_tag(symbol, since, self.exchange.CUT_TAG2)
+        m5, m10, m20, m60, m120 = ma5[-1], ma10[-1], ma20[-1], ma60[-1], ma120[-1]
+        tf_ms = TF_MS.get(self.config.timeframe, 900_000)
+        now = self._now_ms()
 
-        # ===== 止盈3（最高优先级）：实体反向突破 MA120 -> 全平 =====
-        # 无条件独立：破 MA120 即全平，不看前两级是否已执行
-        if side == "long" and last_close < ma120:
+        # 距上次任意减仓/加仓动作走过的K线根数（无状态：从订单 tag 重建）
+        last_ts = self.exchange.last_action_ts(symbol, since)
+        bars_since_action = (now - last_ts) / tf_ms if last_ts > 0 else 9999
+        cut1_n = self.exchange.count_cut_tags(symbol, since, self.exchange.CUT_TAG1)
+        cut20_n = self.exchange.count_cut_tags(symbol, since, self.exchange.CUT_TAG20)
+        add_n = self.exchange.count_cut_tags(symbol, since, self.exchange.CUT_TAG_ADD)
+
+        # ===== 1) MA120 全平（最高优先级，每轮用最新 MA120） =====
+        if side == "long" and last_close < m120:
             return Signal(symbol, "flat", 0,
-                          f"多仓全平: 实体跌破MA120({last_close:.2f}<{ma120:.2f})")
-        if side == "short" and last_close > ma120:
+                          f"多仓全平: 实体跌破最新MA120({last_close:.2f}<{m120:.2f})")
+        if side == "short" and last_close > m120:
             return Signal(symbol, "flat", 0,
-                          f"空仓全平: 实体涨破MA120({last_close:.2f}>{ma120:.2f})")
+                          f"空仓全平: 实体涨破最新MA120({last_close:.2f}>{m120:.2f})")
 
-        # ===== 止盈2（独立）：实体反向跌破/涨破 5/10/20 三线 -> 减半 =====
-        # v2.2：不再要求 cut1 先执行；只靠自身 MACUT2 标记防止同一持仓周期重复减仓
-        if not cut2:
-            if side == "long" and last_close < min(ma5, ma10, ma20):
-                sig = self._cut(symbol, side, amount, self.config.ma_cut2_ratio,
-                                self.exchange.CUT_TAG2, "实体跌破5/10/20三线")
-                if sig:
-                    return sig
-            if side == "short" and last_close > max(ma5, ma10, ma20):
-                sig = self._cut(symbol, side, amount, self.config.ma_cut2_ratio,
-                                self.exchange.CUT_TAG2, "实体涨破5/10/20三线")
-                if sig:
-                    return sig
+        # 实体方向（顺着持仓方向为"顺势"）
+        body_up = side == "long" and last_close > entry
+        body_down = side == "short" and last_close < entry
+        floating_profit = (side == "long" and price > entry) or (side == "short" and price < entry)
 
-        # ===== 止盈1（独立）：横盘 N 根 -> 减半 =====
-        # v2.2：不再被止盈2屏蔽；只靠自身 MACUT1 标记防止同一持仓周期重复减仓
-        if not cut1:
-            tf_ms = TF_MS.get(self.config.timeframe, 900_000)
-            bars_held = (self._now_ms() - since) / tf_ms if since > 0 else 0
-            flat_ok = (entry > 0 and bars_held >= self.config.ma_flat_bars
-                       and abs(price / entry - 1) <= self.config.ma_flat_tolerance)
-            if flat_ok:
-                sig = self._cut(symbol, side, amount, self.config.ma_cut1_ratio,
-                                self.exchange.CUT_TAG1,
-                                f"横盘{bars_held:.0f}根, 偏离{(price/entry-1)*100:.2f}%")
-                if sig:
-                    return sig
+        # "新的横盘"判定：最近 ma_flat_bars 根收盘价极差 ≤ 容忍度
+        n = self.config.ma_flat_bars
+        recent = [float(b[4]) for b in closed[-n:]] if len(closed) >= n else []
+        is_new_flat = bool(recent) and (max(recent) - min(recent)) / recent[-1] <= self.config.ma_flat_tolerance
 
-        note = f"止盈1{'已' if cut1 else '未'}减/止盈2{'已' if cut2 else '未'}减/等破MA120"
+        # ===== 2) 横盘减半（MACUT1，无限次，每次重新起算） =====
+        if is_new_flat and bars_since_action >= n:
+            sig = self._cut(symbol, side, amount, self.config.ma_cut1_ratio,
+                            self.exchange.CUT_TAG1,
+                            f"新横盘{n}根减半(第{cut1_n+1}次)")
+            if sig:
+                return sig
+
+        # ===== 3) 破MA20减半（MACUT20，无限次） =====
+        # 要求：距上次动作走够冷却根数 + 本轮实体反向突破 MA20
+        cooldown = self.config.ma_break20_cooldown
+        break20 = (side == "long" and last_close < m20) or (side == "short" and last_close > m20)
+        if break20 and bars_since_action >= cooldown:
+            sig = self._cut(symbol, side, amount, self.config.ma_cut2_ratio,
+                            self.exchange.CUT_TAG20,
+                            f"实体{'跌破' if side=='long' else '涨破'}最新MA20减半(第{cut20_n+1}次)")
+            if sig:
+                return sig
+
+        # ===== 4) 趋势中继加仓（MAADD，加到 1.5 倍） =====
+        # 只在"浮盈 + 顺方向走过一段 + 上一根还在五线内整理 + 本根带量中大实体突破五线"时加仓
+        if floating_profit and bars_since_action >= self.config.ma_add_bars:
+            # 上一根收盘价（判断是否"整理后第一根"）
+            prev_close = float(closed[-2][4]) if len(closed) >= 2 else last_close
+            five_max = max(m5, m10, m20, m60, m120)
+            five_min = min(m5, m10, m20, m60, m120)
+            prev_inside = five_min <= prev_close <= five_max     # 上一根在五线区间内=整理
+            now_break = (side == "long" and last_close > five_max) or (side == "short" and last_close < five_min)
+            # 实体幅度 + 量能确认
+            o = float(closed[-1][1])
+            body_pct = (last_close - o) / o if o > 0 else 0
+            strong_body = (side == "long" and body_pct >= self.config.ma_big_body_pct) or \
+                          (side == "short" and -body_pct >= self.config.ma_big_body_pct)
+            lookback = self.config.ma_vol_lookback
+            vols = [float(b[5]) for b in closed]
+            avg_vol = (sum(vols[-1-lookback:-1]) / lookback) if len(vols) > lookback else 0
+            vol_burst = avg_vol > 0 and vols[-1] >= self.config.ma_vol_mult * avg_vol
+            if prev_inside and now_break and strong_body and vol_burst:
+                target = amount * self.config.ma_add_multiplier
+                reason = (f"中继加仓(第{add_n+1}次): 浮盈+整理后首根带量中大"
+                          f"{'阳' if side=='long' else '阴'}线突破五线, "
+                          f"{amount:.4f}->{target:.4f}")
+                logger.info(f"[{symbol}] {reason}")
+                return Signal(symbol, side, target, reason, tag=self.exchange.CUT_TAG_ADD)
+
+        note = (f"横盘减{cut1_n}次/破MA20减{cut20_n}次/加仓{add_n}次; "
+                f"距上次动作{bars_since_action:.0f}根; "
+                f"{'新横盘' if is_new_flat else '非横盘'}; 等MA120全平")
         return Signal(symbol, "hold", 0, f"持仓{side}持有({note})")
 
     def _cut(self, symbol, side, amount, ratio, tag, reason):
