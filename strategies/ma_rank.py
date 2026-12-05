@@ -1,4 +1,4 @@
-"""均线排列策略（用户自定义 v2.1）：MA5/10/20/60/120 + 放量突破 + 三级止盈。
+"""均线排列策略（用户自定义 v2.2）：MA5/10/20/60/120 + 放量突破 + 3条独立止盈。
 
 ## 开仓条件（全部满足）
 1. 大周期立场（v2 新逻辑，不再要求五线依次排列）：
@@ -15,12 +15,14 @@
    - 做空：必须收在全部五条均线之下（last_close < min(五线)）
 6. 所有信号均基于【已收盘】K 线，收盘确认后才生效
 
-## 持仓管理（三级止盈，v2）
-- 第1级：横盘 >= ma_flat_bars(10) 根K线且贴近入场价 -> 减半（tag=MACUT1）
-- 第2级：第1级已执行后，15分钟【实体(收盘价)】反向跌破/涨破 MA5/10/20 三线
-         -> 再减半（tag=MACUT2）
-- 第3级：15分钟【实体】反向突破 MA120 -> 全部平仓
-- 取消保本损：不再把止损上移到入场价，离场完全交给上面三级规则
+## 持仓管理（3条独立止盈，v2.2）
+三条止盈彼此独立，各自只用自己的标记位判断是否已执行，互不依赖：
+- 止盈1（横盘减半）：横盘 >= ma_flat_bars(10) 根K线且贴近入场价 -> 减半（tag=MACUT1）
+- 止盈2（破三线减半）：15分钟【实体(收盘价)】反向跌破/涨破 MA5/10/20 三线
+                      -> 减半（tag=MACUT2），不再要求先执行止盈1；两级可各自独立触发
+- 止盈3（破MA120全平）：15分钟【实体】反向突破 MA120 -> 全部平仓（最高优先级，无条件）
+- 三级可先后各自触发：例如先破三线减半，后续横盘再减半，最后破MA120全部平仓
+- 取消保本损：不再把止损上移到入场价，离场完全交给上面三条规则
 
 ## 仓位管理（用户规则）
 - 逐仓 + 高杠杆，单笔止损金额 = 名义 × 止损距离
@@ -208,7 +210,8 @@ class MaRankStrategy(Strategy):
         cut1 = self.exchange.has_cut_tag(symbol, since, self.exchange.CUT_TAG1)
         cut2 = self.exchange.has_cut_tag(symbol, since, self.exchange.CUT_TAG2)
 
-        # ===== 第3级（最高优先级）：实体反向突破 MA120 -> 全平 =====
+        # ===== 止盈3（最高优先级）：实体反向突破 MA120 -> 全平 =====
+        # 无条件独立：破 MA120 即全平，不看前两级是否已执行
         if side == "long" and last_close < ma120:
             return Signal(symbol, "flat", 0,
                           f"多仓全平: 实体跌破MA120({last_close:.2f}<{ma120:.2f})")
@@ -216,8 +219,9 @@ class MaRankStrategy(Strategy):
             return Signal(symbol, "flat", 0,
                           f"空仓全平: 实体涨破MA120({last_close:.2f}>{ma120:.2f})")
 
-        # ===== 第2级：第1级已执行后，实体反向跌破/涨破 5/10/20 三线 -> 再减半 =====
-        if cut1 and not cut2:
+        # ===== 止盈2（独立）：实体反向跌破/涨破 5/10/20 三线 -> 减半 =====
+        # v2.2：不再要求 cut1 先执行；只靠自身 MACUT2 标记防止同一持仓周期重复减仓
+        if not cut2:
             if side == "long" and last_close < min(ma5, ma10, ma20):
                 sig = self._cut(symbol, side, amount, self.config.ma_cut2_ratio,
                                 self.exchange.CUT_TAG2, "实体跌破5/10/20三线")
@@ -229,7 +233,8 @@ class MaRankStrategy(Strategy):
                 if sig:
                     return sig
 
-        # ===== 第1级：横盘 N 根 -> 减半 =====
+        # ===== 止盈1（独立）：横盘 N 根 -> 减半 =====
+        # v2.2：不再被止盈2屏蔽；只靠自身 MACUT1 标记防止同一持仓周期重复减仓
         if not cut1:
             tf_ms = TF_MS.get(self.config.timeframe, 900_000)
             bars_held = (self._now_ms() - since) / tf_ms if since > 0 else 0
@@ -242,7 +247,7 @@ class MaRankStrategy(Strategy):
                 if sig:
                     return sig
 
-        note = "已三级止盈保护" if cut2 else ("已横盘减半" if cut1 else "等横盘/破位")
+        note = f"止盈1{'已' if cut1 else '未'}减/止盈2{'已' if cut2 else '未'}减/等破MA120"
         return Signal(symbol, "hold", 0, f"持仓{side}持有({note})")
 
     def _cut(self, symbol, side, amount, ratio, tag, reason):
