@@ -126,9 +126,15 @@ class Config:
     ma_symbol_weights: dict = field(default_factory=lambda: _parse_symbol_weights(
         _get("MA_SYMBOL_WEIGHTS", "BTC/USDT:USDT=4,ETH/USDT:USDT=3,SOL/USDT:USDT=3")
     ))
-    # 三级止盈减仓比例：第1级横盘减半、第2级跌破三线再减半（剩余 1/4 仓位）
+    # 三级止盈减仓比例：横盘减半、破MA20减半（可各自无限次重复）
     ma_cut1_ratio: float = field(default_factory=lambda: _get_float("MA_CUT1_RATIO", 0.5))
     ma_cut2_ratio: float = field(default_factory=lambda: _get_float("MA_CUT2_RATIO", 0.5))
+    # v2.3：破MA20减半后需走够的冷却根数（防止一根K线内连续减）
+    ma_break20_cooldown: int = field(default_factory=lambda: _get_int("MA_BREAK20_COOLDOWN", 3))
+    # v2.3：中继加仓——距上次减仓/加仓后需走够的根数（浮盈+横盘整理+带量突破五线）
+    ma_add_bars: int = field(default_factory=lambda: _get_int("MA_ADD_BARS", 10))
+    # 中继加仓倍数：加仓后目标仓位 = 当前仓位 × 该倍数（默认 1.5，即加到 1.5 倍；可用 MA_ADD_MULTIPLIER 覆盖）
+    ma_add_multiplier: float = field(default_factory=lambda: _get_float("MA_ADD_MULTIPLIER", 1.5))
 
     # 风控
     max_single_loss_pct: float = field(default_factory=lambda: _get_float("MAX_SINGLE_LOSS_PCT", 0.02))
