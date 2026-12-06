@@ -85,7 +85,7 @@ class Config:
     pos_mode: str = field(default_factory=lambda: _get("POS_MODE", "net").lower())
     # 保证金模式：cross=全仓（默认），isolated=逐仓
     margin_mode: str = field(default_factory=lambda: _get("MARGIN_MODE", "cross").lower())
-    leverage: int = field(default_factory=lambda: _get_int("LEVERAGE", 3))
+    leverage: int = field(default_factory=lambda: _get_int("LEVERAGE", 10))
     order_notional: float = field(default_factory=lambda: _get_float("ORDER_NOTIONAL_USDT", 500))
 
     # 网格
