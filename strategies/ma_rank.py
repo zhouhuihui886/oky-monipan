@@ -1,4 +1,4 @@
-"""均线排列策略（用户自定义 v2.3）：MA5/10/20/60/120 + 放量突破 + 动态止盈/中继加仓。
+"""均线排列策略（用户自定义 v2.4）：MA5/10/20/60/120 + 放量突破 + 动态止盈/中继加仓。
 
 ## 开仓条件（全部满足）
 1. 大周期立场（v2 新逻辑，不再要求五线依次排列）：
@@ -17,7 +17,8 @@
 
 ## 持仓管理（动态止盈 + 中继加仓，v2.3）
 所有判断基于【已收盘】15分钟K线，状态从订单 tag 重建（云端无状态）：
-- 全平线：15分钟【实体】反向突破【最新】MA120（随行情滚动）-> 全部平仓，最高优先级
+- 全平线：最新K线【最高/最低价】触碰【最新】MA120（随行情滚动）-> 立即全部平仓，
+         不等收盘、不看实体（v2.4）；最高优先级
 - 横盘减半（MACUT1）：最近 ma_flat_bars(10) 根收盘价极差 ≤ 容忍度 = 新的横盘
                      -> 减半；每次重新起算，可无限次重复
 - 破MA20减半（MACUT20）：实体反向跌破/涨破【最新】MA20，且距上次动作走够冷却根数
@@ -76,8 +77,10 @@ class MaRankStrategy(Strategy):
 
         # ---------- 持仓管理优先（动态止盈/加仓） ----------
         if position["side"] in ("long", "short"):
+            # live_bar=最新一根(可能未收盘)K线，用于 MA120"触碰即平"（不等收盘/不看实体）
+            live_bar = ohlcv[-1]
             return self._manage(symbol, position, position["side"], price,
-                                closed, ma5, ma10, ma20, ma60, ma120)
+                                closed, ma5, ma10, ma20, ma60, ma120, live_bar)
 
         # ---------- 开仓信号（v2 排列逻辑） ----------
         m5, m10, m20, m60, m120 = ma5[-1], ma10[-1], ma20[-1], ma60[-1], ma120[-1]
@@ -140,7 +143,7 @@ class MaRankStrategy(Strategy):
 
     def _entry_signal(self, symbol: str, side: str, equity: float,
                       ma120: float, base_reason: str) -> Signal:
-        # 止损线 = MA120 本身（实体突破即全平）；最小距离用 ma_stop_below 兜底
+        # 止损线 = MA120 本身（触碰即全平）；最小距离用 ma_stop_below 兜底
         stop = ma120
         price_now = self.exchange.get_ticker_price(symbol)
         if price_now <= 0:
@@ -200,7 +203,8 @@ class MaRankStrategy(Strategy):
     # ---------- 持仓管理：动态止盈 + 趋势中继加仓（v2.3） ----------
     #
     # 设计要点（全部基于【已收盘】K线 + 从订单 tag 重建状态，适配云端无状态）：
-    # 1) MA120 全平：每轮用【最新】MA120（随行情滚动），实体反向突破即全平，最高优先级。
+    # 1) MA120 全平：每轮用【最新】MA120（随行情滚动），最新K线最高/最低价触碰即全平，
+    #    不等收盘、不看实体（v2.4），最高优先级。
     # 2) 横盘减半（MACUT1）：最近 ma_flat_bars 根实体收盘价极差 ≤ ma_flat_tolerance 视为
     #    "新的横盘"，每次重新起算、可无限次触发；靠"距上次减仓已走够 ma_flat_bars 根"防重复。
     # 3) 破MA20减半（MACUT20）：实体反向跌破/涨破【最新】MA20，可无限次；靠"上次减仓后
@@ -211,7 +215,8 @@ class MaRankStrategy(Strategy):
 
     def _manage(self, symbol: str, position: dict, side: str,
                 price: float, closed: list,
-                ma5: list, ma10: list, ma20: list, ma60: list, ma120: list) -> Signal:
+                ma5: list, ma10: list, ma20: list, ma60: list, ma120: list,
+                live_bar: list = None) -> Signal:
         entry = float(position.get("entry") or 0)
         since = int(position.get("since") or 0)
         amount = float(position.get("amount") or 0)
@@ -229,12 +234,17 @@ class MaRankStrategy(Strategy):
         add_n = self.exchange.count_cut_tags(symbol, since, self.exchange.CUT_TAG_ADD)
 
         # ===== 1) MA120 全平（最高优先级，每轮用最新 MA120） =====
-        if side == "long" and last_close < m120:
+        # v2.4：由"实体收盘突破"改为"触碰即平"——不等收盘、不看实体。
+        # 用最新一根K线(可能未收盘)的最高/最低价触碰 MA120 即触发；
+        # live_bar 缺失时退化为用实时价 price 判断，仍不看实体。
+        live_low = float(live_bar[3]) if live_bar and len(live_bar) > 3 else price
+        live_high = float(live_bar[2]) if live_bar and len(live_bar) > 2 else price
+        if side == "long" and live_low <= m120:
             return Signal(symbol, "flat", 0,
-                          f"多仓全平: 实体跌破最新MA120({last_close:.2f}<{m120:.2f})")
-        if side == "short" and last_close > m120:
+                          f"多仓全平: 最低价触碰最新MA120({live_low:.2f}<={m120:.2f})")
+        if side == "short" and live_high >= m120:
             return Signal(symbol, "flat", 0,
-                          f"空仓全平: 实体涨破最新MA120({last_close:.2f}>{m120:.2f})")
+                          f"空仓全平: 最高价触碰最新MA120({live_high:.2f}>={m120:.2f})")
 
         # 实体方向（顺着持仓方向为"顺势"）
         body_up = side == "long" and last_close > entry
@@ -285,9 +295,34 @@ class MaRankStrategy(Strategy):
             vol_burst = avg_vol > 0 and vols[-1] >= self.config.ma_vol_mult * avg_vol
             if prev_inside and now_break and strong_body and vol_burst:
                 target = amount * self.config.ma_add_multiplier
-                reason = (f"中继加仓(第{add_n+1}次): 浮盈+整理后首根带量中大"
-                          f"{'阳' if side=='long' else '阴'}线突破五线, "
-                          f"{amount:.4f}->{target:.4f}")
+                # v2.5: 加仓同样受全局风险预算约束（此前仅开仓校验、加仓缺失）。
+                # 每品种份额 = 权益×ma_global_risk_pct×(权重/总权重)，份额之和=权益×10%，
+                # 故只要每品种占用不超自身份额，三币种总风险必然 ≤ 权益×10%。
+                budget = self._risk_budget(equity, symbol)   # 该品种剩余预算
+                price_now = self.exchange.get_ticker_price(symbol) or price
+                add_qty = target - amount
+                add_risk = add_qty * price_now * self.config.ma_est_risk_per_pos
+                if budget <= 0 or add_risk > budget:
+                    # 超预算：按剩余预算缩减加仓量；缩减后无余量则放弃加仓
+                    allow_qty = budget / (price_now * self.config.ma_est_risk_per_pos) if budget > 0 else 0.0
+                    try:
+                        cs = float(self.exchange.ex.market(symbol).get("contractSize") or 1)
+                    except Exception:
+                        cs = 1.0
+                    target = int((amount + allow_qty) / cs) * cs
+                    if target <= amount:
+                        reason = (f"中继加仓被总风险预算拦截: 需追加风险≈{add_risk:.0f}U，"
+                                  f"但剩余预算≈{max(budget, 0):.0f}U "
+                                  f"(三币种总预算=权益×{self.config.ma_global_risk_pct*100:.0f}%)，放弃")
+                        logger.info(f"[{symbol}] {reason}")
+                        return Signal(symbol, "hold", 0, reason)
+                    reason = (f"中继加仓(第{add_n+1}次,受总风险预算缩减): 浮盈+整理后首根带量中大"
+                              f"{'阳' if side=='long' else '阴'}线突破五线, "
+                              f"{amount:.4f}->{target:.4f} 剩余预算≈{budget:.0f}U")
+                else:
+                    reason = (f"中继加仓(第{add_n+1}次): 浮盈+整理后首根带量中大"
+                              f"{'阳' if side=='long' else '阴'}线突破五线, "
+                              f"{amount:.4f}->{target:.4f}")
                 logger.info(f"[{symbol}] {reason}")
                 return Signal(symbol, side, target, reason, tag=self.exchange.CUT_TAG_ADD)
 
