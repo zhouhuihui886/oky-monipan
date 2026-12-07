@@ -129,8 +129,8 @@ class Config:
     # 三级止盈减仓比例：横盘减半、破MA20减半（可各自无限次重复）
     ma_cut1_ratio: float = field(default_factory=lambda: _get_float("MA_CUT1_RATIO", 0.5))
     ma_cut2_ratio: float = field(default_factory=lambda: _get_float("MA_CUT2_RATIO", 0.5))
-    # v2.3：破MA20减半后需走够的冷却根数（防止一根K线内连续减）
-    ma_break20_cooldown: int = field(default_factory=lambda: _get_int("MA_BREAK20_COOLDOWN", 3))
+    # 破MA20减半后需走够的冷却根数：连续两次MACUT20减半之间至少间隔10根已收盘K线，可无限次重复
+    ma_break20_cooldown: int = field(default_factory=lambda: _get_int("MA_BREAK20_COOLDOWN", 10))
     # v2.3：中继加仓——距上次减仓/加仓后需走够的根数（浮盈+横盘整理+带量突破五线）
     ma_add_bars: int = field(default_factory=lambda: _get_int("MA_ADD_BARS", 10))
     # 中继加仓倍数：加仓后目标仓位 = 当前仓位 × 该倍数（默认 1.5，即加到 1.5 倍；可用 MA_ADD_MULTIPLIER 覆盖）
