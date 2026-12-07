@@ -29,11 +29,14 @@
                     距上次动作需走够 ma_add_bars(10) 根冷却才认可为新信号。
 - 取消保本损：离场完全交给 MA120 全平 + 两条可重复的减半规则
 
-## 仓位管理（用户规则）
+## 仓位管理（用户规则，v2.8 共享风险池）
 - 逐仓 + 高杠杆，单笔止损金额 = 名义 × 止损距离
 - 仓位按止损空间倒推：notional = 风险预算 / 止损距离
-- 全局风险预算 equity × ma_global_risk_pct，按币种权重 4:3:3 分配
-  （BTC 40% / ETH 30% / SOL 30%）
+- 三币种共享一个全局池 equity × ma_global_risk_pct（10%），先到先得；
+  单币种占用上限 equity × ma_per_symbol_risk_pct（5%）——谁先有信号谁先占用，
+  单币永不超过 5%；剩余额度留给后续满足条件的其它币种，其它币种一直无信号则该额度闲置观望。
+  每品种可用预算 = min(单币上限 - 本币已占用, 全局池 - 三币种总占用)。
+  （旧版 4:3:3 固定权重切分已废弃）
 
 ## 无状态说明（云端每轮全新容器）
 所有状态从交易所数据重建：入场价/入场时间来自持仓接口，
@@ -174,7 +177,9 @@ class MaRankStrategy(Strategy):
 
         budget = self._risk_budget(equity, symbol)
         if budget <= 0:
-            return Signal(symbol, "hold", 0, "该品种风险预算已用尽，不开新仓")
+            return Signal(symbol, "hold", 0,
+                          f"共享风险池无可用额度(单币上限{self.config.ma_per_symbol_risk_pct*100:.0f}%"
+                          f"/全局池{self.config.ma_global_risk_pct*100:.0f}%已占满)，不开新仓")
 
         notional = budget / dist
         # 名义上限：保证金约束 与 全局风控粗筛口径一致
@@ -202,21 +207,31 @@ class MaRankStrategy(Strategy):
         return Signal(symbol, side, amount, reason)
 
     def _risk_budget(self, equity: float, symbol: str) -> float:
-        """按币种权重分配全局风险预算（如 BTC:ETH:SOL=4:3:3）。"""
-        weights = self.config.ma_symbol_weights or {}
-        total_w = sum(weights.get(s, 1.0) for s in self.config.symbols) or 1.0
-        w = weights.get(symbol, 1.0)
-        share = equity * self.config.ma_global_risk_pct * (w / total_w)
-        # 扣除本品种已占用风险（同品种若已有仓位）
-        occupied = 0.0
+        """v2.8 共享风险池：全局池 equity×10% 三币种共用，单币种上限 equity×5%，先到先得。
+
+        规则（用户定义）：
+        - 全局池 = equity × ma_global_risk_pct（10%），三币种共享；
+        - 单币种占用上限 = equity × ma_per_symbol_risk_pct（5%），谁先有信号谁先占用；
+        - 剩余额度留给后续满足条件的币种开仓；若其它币种一直无信号，这部分额度闲置观望，
+          不会强行分配给本品种（即单币永远不会突破 5%）；
+        - 本品种可用预算 = min(单币上限 - 本品种已占用, 全局池 - 三币种总占用)。
+        占用口径沿用 ma_est_risk_per_pos（每仓按名义×该比例估算风险）。
+        """
+        pool = equity * self.config.ma_global_risk_pct                 # 全局池 10%
+        per_cap = equity * self.config.ma_per_symbol_risk_pct          # 单币上限 5%
+        total_occupied = 0.0
+        own_occupied = 0.0
         try:
             for pos in self.exchange.get_all_positions():
+                entry = float(pos.get("entry") or 0)
+                occ = abs(pos.get("amount", 0)) * entry * self.config.ma_est_risk_per_pos
+                total_occupied += occ
                 if pos.get("symbol") == symbol:
-                    entry = float(pos.get("entry") or 0)
-                    occupied += abs(pos.get("amount", 0)) * entry * self.config.ma_est_risk_per_pos
+                    own_occupied += occ
         except Exception as e:
             logger.warning(f"计算已占用风险预算失败（按0处理）: {e}")
-        return share - occupied
+        budget = min(per_cap - own_occupied, pool - total_occupied)
+        return max(0.0, budget)
 
     # ---------- 持仓管理：动态止盈 + 趋势中继加仓（v2.3） ----------
     #
@@ -297,8 +312,9 @@ class MaRankStrategy(Strategy):
         # 触发口径与开仓完全一致：复用 _entry_bar（大周期排列+发散+放量+实体+收盘站上/跌破五线）。
         # 只要当前持仓方向 = 本轮收盘开仓信号方向，就加仓：目标 = 现有 × 2
         #   （加仓量 = 现有量的1倍，如 BTC 0.1 → 0.2）。
-        # 约束：加仓后三币种总风险仍须 ≤ 权益×ma_global_risk_pct(10%)。
-        #   每品种份额 = 权益×10%×(权重/总权重)，份额之和=权益10%；本品种占用不超自身份额即可，
+        # 约束（v2.8 共享风险池）：加仓后本品种占用仍须 ≤ 权益×ma_per_symbol_risk_pct(5%)，
+        #   且三币种总占用 ≤ 权益×ma_global_risk_pct(10%)；
+        #   _risk_budget 返回 min(单币上限-本币占用, 全局池-三币种总占用)，
         #   超预算则按剩余预算缩减加仓量，无余量则放弃。
         # 冷却：沿用 ma_add_bars（加仓后 last_action_ts 更新，需重新走够根数才算新的独立信号，
         #   防止同一段行情里每根K线重复翻倍）。
@@ -318,9 +334,10 @@ class MaRankStrategy(Strategy):
                     cs = 1.0
                 target = int((amount + allow_qty) / cs) * cs
                 if target <= amount:
-                    reason = (f"同向信号加仓被总风险预算拦截: 翻倍需追加风险≈{add_risk:.0f}U，"
+                    reason = (f"同向信号加仓被共享风险池拦截: 翻倍需追加风险≈{add_risk:.0f}U，"
                               f"但剩余预算≈{max(budget, 0):.0f}U "
-                              f"(加仓后三币种总风险须≤权益×{self.config.ma_global_risk_pct*100:.0f}%)，放弃")
+                              f"(单币≤权益×{self.config.ma_per_symbol_risk_pct*100:.0f}%/全局≤"
+                              f"{self.config.ma_global_risk_pct*100:.0f}%)，放弃")
                     logger.info(f"[{symbol}] {reason}")
                     return Signal(symbol, "hold", 0, reason)
                 reason = (f"同向信号加仓(第{add_n+1}次,受总风险预算缩减): {entry_reason}; "
