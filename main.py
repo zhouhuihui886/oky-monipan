@@ -27,11 +27,21 @@ def setup_logging():
     )
 
 
+# 版本标识：从任意一轮日志横幅即可一眼确认云端加载的是哪一版代码。
+# 每次策略变更必须同步升级此常量，否则截图无法判断代码是否生效。
+STRATEGY_VERSION = "v2.5"
+MA120_EXIT_MODE = "触碰即平"  # v2.4: 最新K线最高/最低价触碰MA120即全平，不等收盘/实体
+# v2.5: 加仓豁免持仓数上限(MAX_POSITIONS)，但加仓纳入全局风险预算——
+#       每品种占用不得超其份额(权益×ma_global_risk_pct×权重)，三币种总风险≤权益×10%
+
+
 def print_banner(config: Config):
     print("=" * 60)
     print("  OKX 模拟盘自动交易程序")
     print("  当前环境: 模拟盘 (SIMULATED) - 不涉及真实资金")
-    print(f"  策略: {config.strategy} | 品种: {', '.join(config.symbols)}")
+    print(f"  策略版本: {STRATEGY_VERSION} | 策略: {config.strategy} | 品种: {', '.join(config.symbols)}")
+    print(f"  关键参数: 杠杆={config.leverage}x | MA120全平={MA120_EXIT_MODE} | "
+          f"加仓倍数={config.ma_add_multiplier} | 带量=前{config.ma_vol_lookback}根均量x{config.ma_vol_mult}")
     print(f"  时间: {datetime.now():%Y-%m-%d %H:%M:%S}")
     print("=" * 60)
 
