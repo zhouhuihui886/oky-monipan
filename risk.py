@@ -42,13 +42,16 @@ class RiskManager:
             )
             logger.critical(self.halt_reason)
 
-    def allow_order(self, equity: float, order_notional: float, position_count: int) -> tuple:
-        """下单前检查。返回 (是否允许, 原因)。"""
+    def allow_order(self, equity: float, order_notional: float, position_count: int,
+                    allow_existing: bool = False) -> tuple:
+        """下单前检查。返回 (是否允许, 原因)。
+        allow_existing=True 时豁免持仓数上限——用于对已有仓位的同向减仓/调仓，
+        这类操作不增加品种数，不应受 MAX_POSITIONS 限制。"""
         if self.halted:
             return False, self.halt_reason
         if self.daily_orders >= self.config.max_daily_orders:
             return False, f"当日下单数已达上限 {self.config.max_daily_orders}"
-        if position_count >= self.config.max_positions:
+        if not allow_existing and position_count >= self.config.max_positions:
             return False, f"持仓数已达上限 {self.config.max_positions}"
 
         # 单笔最大名义价值：亏损上限 × 权益 × 杠杆
