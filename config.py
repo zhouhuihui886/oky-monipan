@@ -118,11 +118,14 @@ class Config:
     # 横盘判定：持仓 >= ma_flat_bars 根K线 且 价格偏离入场价 <= ma_flat_tolerance
     ma_flat_bars: int = field(default_factory=lambda: _get_int("MA_FLAT_BARS", 10))
     ma_flat_tolerance: float = field(default_factory=lambda: _get_float("MA_FLAT_TOLERANCE", 0.005))
-    # 全局风险预算：所有仓位止损金额总和 <= equity × ma_global_risk_pct
+    # v2.8 共享风险池：全局池 = equity × ma_global_risk_pct（三币种共用，默认10%）
     ma_global_risk_pct: float = field(default_factory=lambda: _get_float("MA_GLOBAL_RISK_PCT", 0.10))
+    # v2.8 单币种占用上限 = equity × ma_per_symbol_risk_pct（每个品种最多占5%）
+    # 先到先得：谁先有信号谁先占用；未用额度留给后续有信号的品种，没信号的品种额度闲置观望
+    ma_per_symbol_risk_pct: float = field(default_factory=lambda: _get_float("MA_PER_SYMBOL_RISK_PCT", 0.05))
     # 单仓风险占用的估计值（其他持仓的止损金额按名义 × 此比例估算）
     ma_est_risk_per_pos: float = field(default_factory=lambda: _get_float("MA_EST_RISK_PER_POS", 0.05))
-    # 币种风险预算权重：BTC:ETH:SOL = 4:3:3（默认），即各品种分到的全局预算比例
+    # [v2.8 起不再用于预算分配，保留仅为兼容旧 env] 旧版按 4:3:3 切分份额的权重配置
     ma_symbol_weights: dict = field(default_factory=lambda: _parse_symbol_weights(
         _get("MA_SYMBOL_WEIGHTS", "BTC/USDT:USDT=4,ETH/USDT:USDT=3,SOL/USDT:USDT=3")
     ))
