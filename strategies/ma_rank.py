@@ -23,8 +23,10 @@
                      -> 减半；每次重新起算，可无限次重复
 - 破MA20减半（MACUT20）：实体反向跌破/涨破【最新】MA20，且距上次动作走够冷却根数
                         -> 减半；可无限次重复
-- 中继加仓（MAADD）：浮盈 + 顺方向走过一段 + 上一根在五线内整理 + 本根带量中大实体
-                    站上/跌破五线 -> 加仓到当前仓位的 1.5 倍（可用 MA_ADD_MULTIPLIER 调整）
+- 同向信号加仓（MAADD，v2.7）：持仓中收盘再现同方向开仓信号（与开仓同一套判定）
+                    -> 加仓现有数量的1倍（仓位翻倍，如 0.1→0.2）；
+                    前提：加仓后三币种总风险仍 ≤ 权益×10%，超预算则缩减/放弃；
+                    距上次动作需走够 ma_add_bars(10) 根冷却才认可为新信号。
 - 取消保本损：离场完全交给 MA120 全平 + 两条可重复的减半规则
 
 ## 仓位管理（用户规则）
@@ -79,10 +81,25 @@ class MaRankStrategy(Strategy):
         if position["side"] in ("long", "short"):
             # live_bar=最新一根(可能未收盘)K线，用于 MA120"触碰即平"（不等收盘/不看实体）
             live_bar = ohlcv[-1]
-            return self._manage(symbol, position, position["side"], price,
+            return self._manage(symbol, position, position["side"], price, equity,
                                 closed, ma5, ma10, ma20, ma60, ma120, live_bar)
 
-        # ---------- 开仓信号（v2 排列逻辑） ----------
+        # ---------- 开仓信号（v2 排列逻辑；与同向加仓共用 _entry_bar，口径一致） ----------
+        entry_side, base_reason, why = self._entry_bar(closed, ma5, ma10, ma20, ma60, ma120)
+        if entry_side:
+            return self._entry_signal(symbol, entry_side, equity, ma120[-1], base_reason)
+        return Signal(symbol, "hold", 0, f"{'+'.join(why)} | {base_reason}")
+
+    def _entry_bar(self, closed, ma5, ma10, ma20, ma60, ma120):
+        """基于【已收盘】K线判断是否出现开仓信号。
+
+        开仓与"持仓中同方向加仓"共用这一套信号，确保两者口径完全一致：
+        大周期排列 + 发散 + 放量 + 实体 + 收盘站上/跌破五线。
+        返回 (side, base_reason, why_list)，side ∈ {'long','short',None}。
+        """
+        closes = [float(b[4]) for b in closed]
+        vols = [float(b[5]) for b in closed]
+        last_close = closes[-1]
         m5, m10, m20, m60, m120 = ma5[-1], ma10[-1], ma20[-1], ma60[-1], ma120[-1]
         # 做多：120 最低、60 次低，5/10/20 集体在 60 之上
         bull = (m120 < m60) and (m60 < min(m5, m10, m20))
@@ -121,10 +138,11 @@ class MaRankStrategy(Strategy):
             if avg_vol > 0 else "均量=0"
         )
 
+        side = None
         if bull and diverge_up and big_bull and vol_burst and close_above_five:
-            return self._entry_signal(symbol, "long", equity, m120, base_reason)
-        if bear and diverge_down and big_bear and vol_burst and close_below_five:
-            return self._entry_signal(symbol, "short", equity, m120, base_reason)
+            side = "long"
+        elif bear and diverge_down and big_bear and vol_burst and close_below_five:
+            side = "short"
 
         why = []
         if bull:
@@ -137,7 +155,7 @@ class MaRankStrategy(Strategy):
                 why.append("收盘未跌破五线")
         else:
             why.append("无大周期排列")
-        return Signal(symbol, "hold", 0, f"{'+'.join(why)} | {base_reason}")
+        return side, base_reason, why
 
     # ---------- 开仓：按止损空间倒推仓位 ----------
 
@@ -214,7 +232,7 @@ class MaRankStrategy(Strategy):
     #    加仓后 last_action_ts 更新，需重新走够根数才会再次加仓。
 
     def _manage(self, symbol: str, position: dict, side: str,
-                price: float, closed: list,
+                price: float, equity: float, closed: list,
                 ma5: list, ma10: list, ma20: list, ma60: list, ma120: list,
                 live_bar: list = None) -> Signal:
         entry = float(position.get("entry") or 0)
@@ -275,56 +293,43 @@ class MaRankStrategy(Strategy):
             if sig:
                 return sig
 
-        # ===== 4) 趋势中继加仓（MAADD，加到 1.5 倍） =====
-        # 只在"浮盈 + 顺方向走过一段 + 上一根还在五线内整理 + 本根带量中大实体突破五线"时加仓
-        if floating_profit and bars_since_action >= self.config.ma_add_bars:
-            # 上一根收盘价（判断是否"整理后第一根"）
-            prev_close = float(closed[-2][4]) if len(closed) >= 2 else last_close
-            five_max = max(m5, m10, m20, m60, m120)
-            five_min = min(m5, m10, m20, m60, m120)
-            prev_inside = five_min <= prev_close <= five_max     # 上一根在五线区间内=整理
-            now_break = (side == "long" and last_close > five_max) or (side == "short" and last_close < five_min)
-            # 实体幅度 + 量能确认
-            o = float(closed[-1][1])
-            body_pct = (last_close - o) / o if o > 0 else 0
-            strong_body = (side == "long" and body_pct >= self.config.ma_big_body_pct) or \
-                          (side == "short" and -body_pct >= self.config.ma_big_body_pct)
-            lookback = self.config.ma_vol_lookback
-            vols = [float(b[5]) for b in closed]
-            avg_vol = (sum(vols[-1-lookback:-1]) / lookback) if len(vols) > lookback else 0
-            vol_burst = avg_vol > 0 and vols[-1] >= self.config.ma_vol_mult * avg_vol
-            if prev_inside and now_break and strong_body and vol_burst:
-                target = amount * self.config.ma_add_multiplier
-                # v2.5: 加仓同样受全局风险预算约束（此前仅开仓校验、加仓缺失）。
-                # 每品种份额 = 权益×ma_global_risk_pct×(权重/总权重)，份额之和=权益×10%，
-                # 故只要每品种占用不超自身份额，三币种总风险必然 ≤ 权益×10%。
-                budget = self._risk_budget(equity, symbol)   # 该品种剩余预算
-                price_now = self.exchange.get_ticker_price(symbol) or price
-                add_qty = target - amount
-                add_risk = add_qty * price_now * self.config.ma_est_risk_per_pos
-                if budget <= 0 or add_risk > budget:
-                    # 超预算：按剩余预算缩减加仓量；缩减后无余量则放弃加仓
-                    allow_qty = budget / (price_now * self.config.ma_est_risk_per_pos) if budget > 0 else 0.0
-                    try:
-                        cs = float(self.exchange.ex.market(symbol).get("contractSize") or 1)
-                    except Exception:
-                        cs = 1.0
-                    target = int((amount + allow_qty) / cs) * cs
-                    if target <= amount:
-                        reason = (f"中继加仓被总风险预算拦截: 需追加风险≈{add_risk:.0f}U，"
-                                  f"但剩余预算≈{max(budget, 0):.0f}U "
-                                  f"(三币种总预算=权益×{self.config.ma_global_risk_pct*100:.0f}%)，放弃")
-                        logger.info(f"[{symbol}] {reason}")
-                        return Signal(symbol, "hold", 0, reason)
-                    reason = (f"中继加仓(第{add_n+1}次,受总风险预算缩减): 浮盈+整理后首根带量中大"
-                              f"{'阳' if side=='long' else '阴'}线突破五线, "
-                              f"{amount:.4f}->{target:.4f} 剩余预算≈{budget:.0f}U")
-                else:
-                    reason = (f"中继加仓(第{add_n+1}次): 浮盈+整理后首根带量中大"
-                              f"{'阳' if side=='long' else '阴'}线突破五线, "
-                              f"{amount:.4f}->{target:.4f}")
-                logger.info(f"[{symbol}] {reason}")
-                return Signal(symbol, side, target, reason, tag=self.exchange.CUT_TAG_ADD)
+        # ===== 4) 同方向信号加仓（v2.7：收盘再现同向开仓信号 → 加仓现有量的1倍，即翻倍） =====
+        # 触发口径与开仓完全一致：复用 _entry_bar（大周期排列+发散+放量+实体+收盘站上/跌破五线）。
+        # 只要当前持仓方向 = 本轮收盘开仓信号方向，就加仓：目标 = 现有 × 2
+        #   （加仓量 = 现有量的1倍，如 BTC 0.1 → 0.2）。
+        # 约束：加仓后三币种总风险仍须 ≤ 权益×ma_global_risk_pct(10%)。
+        #   每品种份额 = 权益×10%×(权重/总权重)，份额之和=权益10%；本品种占用不超自身份额即可，
+        #   超预算则按剩余预算缩减加仓量，无余量则放弃。
+        # 冷却：沿用 ma_add_bars（加仓后 last_action_ts 更新，需重新走够根数才算新的独立信号，
+        #   防止同一段行情里每根K线重复翻倍）。
+        entry_side, entry_reason, _why = self._entry_bar(closed, ma5, ma10, ma20, ma60, ma120)
+        if entry_side == side and bars_since_action >= self.config.ma_add_bars:
+            target = amount * 2.0   # 翻倍：加仓量 = 现有量的1倍
+            budget = self._risk_budget(equity, symbol)   # 该品种剩余预算（份额 - 已占用）
+            price_now = self.exchange.get_ticker_price(symbol) or price
+            add_qty = target - amount
+            add_risk = add_qty * price_now * self.config.ma_est_risk_per_pos
+            if budget <= 0 or add_risk > budget:
+                # 超预算：按剩余预算缩减加仓量；缩减后无余量则放弃加仓
+                allow_qty = budget / (price_now * self.config.ma_est_risk_per_pos) if budget > 0 else 0.0
+                try:
+                    cs = float(self.exchange.ex.market(symbol).get("contractSize") or 1)
+                except Exception:
+                    cs = 1.0
+                target = int((amount + allow_qty) / cs) * cs
+                if target <= amount:
+                    reason = (f"同向信号加仓被总风险预算拦截: 翻倍需追加风险≈{add_risk:.0f}U，"
+                              f"但剩余预算≈{max(budget, 0):.0f}U "
+                              f"(加仓后三币种总风险须≤权益×{self.config.ma_global_risk_pct*100:.0f}%)，放弃")
+                    logger.info(f"[{symbol}] {reason}")
+                    return Signal(symbol, "hold", 0, reason)
+                reason = (f"同向信号加仓(第{add_n+1}次,受总风险预算缩减): {entry_reason}; "
+                          f"{amount:.4f}->{target:.4f} 剩余预算≈{budget:.0f}U")
+            else:
+                reason = (f"同向信号加仓(第{add_n+1}次): {entry_reason}; "
+                          f"{amount:.4f}->{target:.4f}")
+            logger.info(f"[{symbol}] {reason}")
+            return Signal(symbol, side, target, reason, tag=self.exchange.CUT_TAG_ADD)
 
         note = (f"横盘减{cut1_n}次/破MA20减{cut20_n}次/加仓{add_n}次; "
                 f"距上次动作{bars_since_action:.0f}根; "
