@@ -52,11 +52,12 @@ class Engine:
                 logger.info(f"{symbol} 仓位接近目标，跳过调仓 | {signal.reason}")
                 return
             order_notional = abs(diff) * price
-            # 减仓(diff<0)不增加品种数，豁免 MAX_POSITIONS 持仓数上限；
-            # 其余风控(单笔金额/熔断/下单数)照常校验。
+            # 同向调仓(加仓diff>0/减仓diff<0)都不增加品种数，豁免 MAX_POSITIONS 持仓数上限；
+            # 其余风控(单笔金额/熔断/下单数)照常校验。加仓的"三币种总风险≤权益×10%"
+            # 由策略层 _manage 的全局风险预算闸门负责(ma_global_risk_pct)。
             ok, why = self.risk.allow_order(
                 equity, order_notional, len(self.exchange.get_all_positions()),
-                allow_existing=(diff < 0),
+                allow_existing=True,
             )
             if not ok:
                 logger.warning(f"{symbol} 调仓被风控拦截: {why}")
