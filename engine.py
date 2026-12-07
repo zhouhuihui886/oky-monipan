@@ -52,7 +52,12 @@ class Engine:
                 logger.info(f"{symbol} 仓位接近目标，跳过调仓 | {signal.reason}")
                 return
             order_notional = abs(diff) * price
-            ok, why = self.risk.allow_order(equity, order_notional, len(self.exchange.get_all_positions()))
+            # 减仓(diff<0)不增加品种数，豁免 MAX_POSITIONS 持仓数上限；
+            # 其余风控(单笔金额/熔断/下单数)照常校验。
+            ok, why = self.risk.allow_order(
+                equity, order_notional, len(self.exchange.get_all_positions()),
+                allow_existing=(diff < 0),
+            )
             if not ok:
                 logger.warning(f"{symbol} 调仓被风控拦截: {why}")
                 return
