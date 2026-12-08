@@ -43,7 +43,7 @@ jobs:
       OHLCV_LIMIT: 200
       POS_MODE: hedge
       MARGIN_MODE: isolated
-      LEVERAGE: 30
+      LEVERAGE: 10
       MA_BIG_BODY_PCT: 0.01
       MA_VOL_MULT: 2.0
       MA_VOL_LOOKBACK: 20
