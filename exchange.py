@@ -106,6 +106,7 @@ class OkxExchange:
     CUT_TAG1 = "MACUT1"    # 新横盘N根减半
     CUT_TAG2 = "MACUT2"    # 旧版：破5/10/20三线减半（保留兼容）
     CUT_TAG20 = "MACUT20"  # 新版：实体跌破/涨破 MA20 减半
+    CUT_TAG_BIGK = "MACUTBIG"  # v2.9：大K线后反转减半仓（大阳后阴/星、大阴后阳/星）
 
     # 加仓标记
     CUT_TAG_ADD = "MAADD"  # 趋势中继加仓（浮盈+整理后站上/跌破五线的带量中大K线）
