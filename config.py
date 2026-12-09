@@ -138,6 +138,14 @@ class Config:
     ma_add_bars: int = field(default_factory=lambda: _get_int("MA_ADD_BARS", 10))
     # 中继加仓倍数：加仓后目标仓位 = 当前仓位 × 该倍数（默认 1.5，即加到 1.5 倍；可用 MA_ADD_MULTIPLIER 覆盖）
     ma_add_multiplier: float = field(default_factory=lambda: _get_float("MA_ADD_MULTIPLIER", 1.5))
+    # v2.9 大K线后反转减半仓：15分钟K线实体涨跌幅绝对值 ≥ ma_bigk_pct 视为大K线
+    ma_bigk_pct: float = field(default_factory=lambda: _get_float("MA_BIGK_PCT", 0.10))
+    # 十字星判定：实体涨跌幅绝对值 ≤ ma_doji_pct（默认 0.2%）
+    ma_doji_pct: float = field(default_factory=lambda: _get_float("MA_DOJI_PCT", 0.002))
+    # 大K反转减仓比例（默认减半 0.5）
+    ma_bigk_ratio: float = field(default_factory=lambda: _get_float("MA_BIGK_RATIO", 0.5))
+    # 大K反转减半后需走够的冷却根数（默认 2 根，防同一段行情每根K线重复减）
+    ma_bigk_cooldown: int = field(default_factory=lambda: _get_int("MA_BIGK_COOLDOWN", 2))
 
     # 风控
     max_single_loss_pct: float = field(default_factory=lambda: _get_float("MAX_SINGLE_LOSS_PCT", 0.02))
