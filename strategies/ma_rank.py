@@ -23,6 +23,9 @@
                      -> 减半；每次重新起算，可无限次重复
 - 破MA20减半（MACUT20）：实体反向跌破/涨破【最新】MA20，且距上次动作走够冷却根数
                         -> 减半；可无限次重复
+- 大K后反转减半（MACUTBIG，v2.9）：倒数第二根为实体涨跌幅≥10%的大阳/大阴线，
+                    且最新一根（已收盘）出现衰竭反转——大阳后收阴线/十字星，或大阴后收阳线/十字星
+                    -> 立即减半；距上次动作走够 ma_bigk_cooldown 根才认可，可无限次重复
 - 同向信号加仓（MAADD，v2.7）：持仓中收盘再现同方向开仓信号（与开仓同一套判定）
                     -> 加仓现有数量的1倍（仓位翻倍，如 0.1→0.2）；
                     前提：加仓后三币种总风险仍 ≤ 权益×10%，超预算则缩减/放弃；
@@ -264,6 +267,7 @@ class MaRankStrategy(Strategy):
         bars_since_action = (now - last_ts) / tf_ms if last_ts > 0 else 9999
         cut1_n = self.exchange.count_cut_tags(symbol, since, self.exchange.CUT_TAG1)
         cut20_n = self.exchange.count_cut_tags(symbol, since, self.exchange.CUT_TAG20)
+        bigk_n = self.exchange.count_cut_tags(symbol, since, self.exchange.CUT_TAG_BIGK)
         add_n = self.exchange.count_cut_tags(symbol, since, self.exchange.CUT_TAG_ADD)
 
         # ===== 1) MA120 全平（最高优先级，每轮用最新 MA120） =====
@@ -278,6 +282,36 @@ class MaRankStrategy(Strategy):
         if side == "short" and live_high >= m120:
             return Signal(symbol, "flat", 0,
                           f"空仓全平: 最高价触碰最新MA120({live_high:.2f}>={m120:.2f})")
+
+        # ===== 1.5) 大K线后反转减半（MACUTBIG，v2.9） =====
+        # 倒数第二根为实体涨跌幅≥ma_bigk_pct(默认10%)的大阳/大阴线，且最新一根已收盘K线出现衰竭反转：
+        #   大阳线后收阴线或十字星 -> 减半；大阴线后收阳线或十字星 -> 减半。
+        # 用 closed[-2]/closed[-1] 两根【已收盘】K线判定（closed 已剔除最新未收盘那根）。
+        # 实体涨跌幅 = (close-open)/open；十字星实体涨跌幅绝对值 ≤ ma_doji_pct(默认0.2%)。
+        # 冷却 ma_bigk_cooldown 根防同一段行情每根K线重复减，可无限次重复。
+        if len(closed) >= 2 and bars_since_action >= self.config.ma_bigk_cooldown:
+            big_bar = closed[-2]
+            conf_bar = closed[-1]
+            big_o, big_c = float(big_bar[1]), float(big_bar[4])
+            conf_o, conf_c = float(conf_bar[1]), float(conf_bar[4])
+            big_body = (big_c - big_o) / big_o if big_o > 0 else 0.0
+            conf_body = (conf_c - conf_o) / conf_o if conf_o > 0 else 0.0
+            doji = abs(conf_body) <= self.config.ma_doji_pct
+            # 大阳线：实体涨幅≥10%；大阴线：实体跌幅≥10%
+            big_bull = big_body >= self.config.ma_bigk_pct
+            big_bear = -big_body >= self.config.ma_bigk_pct
+            # 反转型：大阳后收阴/十字星；大阴后收阳/十字星
+            reverse_after_bull = conf_body < 0 or doji
+            reverse_after_bear = conf_body > 0 or doji
+            if (big_bull and reverse_after_bull) or (big_bear and reverse_after_bear):
+                kword = "大阳" if big_bull else "大阴"
+                cword = "十字星" if doji else ("阴线" if conf_body < 0 else "阳线")
+                reason = (f"{kword}线(实体{big_body*100:.1f}%)后收{cword}"
+                          f"(实体{conf_body*100:.2f}%)反转减半(第{bigk_n+1}次)")
+                sig = self._cut(symbol, side, amount, self.config.ma_bigk_ratio,
+                                self.exchange.CUT_TAG_BIGK, reason)
+                if sig:
+                    return sig
 
         # 实体方向（顺着持仓方向为"顺势"）
         body_up = side == "long" and last_close > entry
@@ -348,7 +382,7 @@ class MaRankStrategy(Strategy):
             logger.info(f"[{symbol}] {reason}")
             return Signal(symbol, side, target, reason, tag=self.exchange.CUT_TAG_ADD)
 
-        note = (f"横盘减{cut1_n}次/破MA20减{cut20_n}次/加仓{add_n}次; "
+        note = (f"横盘减{cut1_n}次/破MA20减{cut20_n}次/大K减{bigk_n}次/加仓{add_n}次; "
                 f"距上次动作{bars_since_action:.0f}根; "
                 f"{'新横盘' if is_new_flat else '非横盘'}; 等MA120全平")
         return Signal(symbol, "hold", 0, f"持仓{side}持有({note})")
