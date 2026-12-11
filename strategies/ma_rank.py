@@ -26,10 +26,12 @@
 - 大K后反转减半（MACUTBIG，v2.9）：倒数第二根为实体涨跌幅≥10%的大阳/大阴线，
                     且最新一根（已收盘）出现衰竭反转——大阳后收阴线/十字星，或大阴后收阳线/十字星
                     -> 立即减半；距上次动作走够 ma_bigk_cooldown 根才认可，可无限次重复
-- 同向信号加仓（MAADD，v2.7）：持仓中收盘再现同方向开仓信号（与开仓同一套判定）
+- 同向信号加仓（MAADD，v3.0）：持仓中最近 ma_add_lookback(默认3) 根已收盘K线内
+                    任意一根出现同方向开仓信号（与开仓同一套判定）
                     -> 加仓现有数量的1倍（仓位翻倍，如 0.1→0.2）；
                     前提：加仓后三币种总风险仍 ≤ 权益×10%，超预算则缩减/放弃；
                     距上次动作需走够 ma_add_bars(10) 根冷却才认可为新信号。
+                    v2.7 仅认最新一根收盘信号，v3.0 回溯多根以防信号被后续小K线顶掉。
 - 取消保本损：离场完全交给 MA120 全平 + 两条可重复的减半规则
 
 ## 仓位管理（用户规则，v2.8 共享风险池）
@@ -96,40 +98,49 @@ class MaRankStrategy(Strategy):
             return self._entry_signal(symbol, entry_side, equity, ma120[-1], base_reason)
         return Signal(symbol, "hold", 0, f"{'+'.join(why)} | {base_reason}")
 
-    def _entry_bar(self, closed, ma5, ma10, ma20, ma60, ma120):
+    def _entry_bar(self, closed, ma5, ma10, ma20, ma60, ma120, idx=-1):
         """基于【已收盘】K线判断是否出现开仓信号。
 
         开仓与"持仓中同方向加仓"共用这一套信号，确保两者口径完全一致：
         大周期排列 + 发散 + 放量 + 实体 + 收盘站上/跌破五线。
         返回 (side, base_reason, why_list)，side ∈ {'long','short',None}。
+
+        idx: 评估 closed 中第 idx 根（-1=最新已收盘，默认；-2/-3=往前回溯）。
+             v3.0 加仓回溯会用到 idx<-1；开仓仍用默认 -1，口径不变。
         """
         closes = [float(b[4]) for b in closed]
         vols = [float(b[5]) for b in closed]
-        last_close = closes[-1]
-        m5, m10, m20, m60, m120 = ma5[-1], ma10[-1], ma20[-1], ma60[-1], ma120[-1]
+        # idx 越界保护：回溯根数超过历史长度时退回最新一根
+        n = len(closed)
+        if idx < -n:
+            idx = -n
+        last_close = closes[idx]
+        m5, m10, m20, m60, m120 = ma5[idx], ma10[idx], ma20[idx], ma60[idx], ma120[idx]
         # 做多：120 最低、60 次低，5/10/20 集体在 60 之上
         bull = (m120 < m60) and (m60 < min(m5, m10, m20))
         # 做空：120 最高、60 次高，5/10/20 集体在 60 之下
         bear = (m120 > m60) and (m60 > max(m5, m10, m20))
 
         # 发散：短线集体与 MA60 的间距在扩大（不再依赖 5/10 内部顺序）
+        # 相对 idx 取前一根：idx=-1 时为 ma5[-2]，与原逻辑一致
+        ip = idx - 1
         gap_now = min(m5, m10, m20) - m60
-        gap_prev = min(ma5[-2], ma10[-2], ma20[-2]) - ma60[-2]
+        gap_prev = min(ma5[ip], ma10[ip], ma20[ip]) - ma60[ip]
         diverge_up = gap_now > gap_prev > 0
 
         gap_now_d = m60 - max(m5, m10, m20)
-        gap_prev_d = ma60[-2] - max(ma5[-2], ma10[-2], ma20[-2])
+        gap_prev_d = ma60[ip] - max(ma5[ip], ma10[ip], ma20[ip])
         diverge_down = gap_now_d > gap_prev_d > 0
 
-        # 实体（用已收盘K线）
-        last_o = float(closed[-1][1])
+        # 实体（用 idx 指定那根已收盘K线）
+        last_o = float(closed[idx][1])
         body_pct = (last_close - last_o) / last_o if last_o > 0 else 0
         big_bull = body_pct >= self.config.ma_big_body_pct
         big_bear = -body_pct >= self.config.ma_big_body_pct
 
         lookback = self.config.ma_vol_lookback
-        avg_vol = (sum(vols[-1 - lookback:-1]) / lookback) if len(vols) > lookback else 0
-        vol_burst = avg_vol > 0 and vols[-1] >= self.config.ma_vol_mult * avg_vol
+        avg_vol = (sum(vols[idx - lookback:idx]) / lookback) if len(vols[:idx]) >= lookback else 0
+        vol_burst = avg_vol > 0 and vols[idx] >= self.config.ma_vol_mult * avg_vol
 
         # 实体收盘位置（v2.1）：做多收盘须站上全部五线，做空收盘须跌破全部五线
         five_max = max(m5, m10, m20, m60, m120)
@@ -139,7 +150,7 @@ class MaRankStrategy(Strategy):
 
         base_reason = (
             f"MA5={m5:.2f} MA10={m10:.2f} MA20={m20:.2f} MA60={m60:.2f} MA120={m120:.2f} "
-            f"实体={body_pct*100:.2f}% 量比={vols[-1]/avg_vol:.1f}x "
+            f"实体={body_pct*100:.2f}% 量比={vols[idx]/avg_vol:.1f}x "
             f"收盘={'站上五线' if close_above_five else ('跌破五线' if close_below_five else '五线内')}"
             if avg_vol > 0 else "均量=0"
         )
@@ -342,18 +353,31 @@ class MaRankStrategy(Strategy):
             if sig:
                 return sig
 
-        # ===== 4) 同方向信号加仓（v2.7：收盘再现同向开仓信号 → 加仓现有量的1倍，即翻倍） =====
-        # 触发口径与开仓完全一致：复用 _entry_bar（大周期排列+发散+放量+实体+收盘站上/跌破五线）。
-        # 只要当前持仓方向 = 本轮收盘开仓信号方向，就加仓：目标 = 现有 × 2
+        # ===== 4) 同方向信号加仓（v3.0：最近N根收盘内出现同向开仓信号 → 加仓现有量的1倍，即翻倍） =====
+        # v3.0 改动（2026-12-11）：原 v2.7 只认【最新一根已收盘K线】的信号，导致完整做空/做多信号K线
+        #   被后续1-2根小K线顶掉后错过加仓。现改为回溯最近 ma_add_lookback(默认3) 根已收盘K线，
+        #   任意一根出现完整同向开仓信号即加仓（口径仍与开仓完全一致，复用 _entry_bar 的 idx 参数）。
+        #   取最近一根命中的信号用于 reason 展示；按"从新到旧"顺序，最新优先。
+        # 触发口径：大周期排列+发散+放量+实体+收盘站上/跌破五线，与开仓共用 _entry_bar。
+        # 只要当前持仓方向 = 回溯窗口内某根的开仓信号方向，就加仓：目标 = 现有 × 2
         #   （加仓量 = 现有量的1倍，如 BTC 0.1 → 0.2）。
         # 约束（v2.8 共享风险池）：加仓后本品种占用仍须 ≤ 权益×ma_per_symbol_risk_pct(5%)，
         #   且三币种总占用 ≤ 权益×ma_global_risk_pct(10%)；
         #   _risk_budget 返回 min(单币上限-本币占用, 全局池-三币种总占用)，
         #   超预算则按剩余预算缩减加仓量，无余量则放弃。
         # 冷却：沿用 ma_add_bars（加仓后 last_action_ts 更新，需重新走够根数才算新的独立信号，
-        #   防止同一段行情里每根K线重复翻倍）。
-        entry_side, entry_reason, _why = self._entry_bar(closed, ma5, ma10, ma20, ma60, ma120)
+        #   防止同一段行情里反复翻倍）。注意冷却仍以"距上次动作"计，与回溯窗口相互独立。
+        lookback_bars = max(1, int(self.config.ma_add_lookback))
+        entry_side, entry_reason, hit_idx = None, "", 0
+        for j in range(lookback_bars):
+            idx = -1 - j
+            s, r, _w = self._entry_bar(closed, ma5, ma10, ma20, ma60, ma120, idx=idx)
+            if s == side:
+                entry_side, entry_reason, hit_idx = s, r, j + 1
+                break
         if entry_side == side and bars_since_action >= self.config.ma_add_bars:
+            if hit_idx > 1:
+                entry_reason = f"[回溯第{hit_idx}根收盘信号] {entry_reason}"
             target = amount * 2.0   # 翻倍：加仓量 = 现有量的1倍
             budget = self._risk_budget(equity, symbol)   # 该品种剩余预算（份额 - 已占用）
             price_now = self.exchange.get_ticker_price(symbol) or price
