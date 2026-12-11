@@ -136,6 +136,9 @@ class Config:
     ma_break20_cooldown: int = field(default_factory=lambda: _get_int("MA_BREAK20_COOLDOWN", 10))
     # v2.3：中继加仓——距上次减仓/加仓后需走够的根数（浮盈+横盘整理+带量突破五线）
     ma_add_bars: int = field(default_factory=lambda: _get_int("MA_ADD_BARS", 10))
+    # v3.0：同向信号加仓的回溯窗口——最近 N 根【已收盘】15m K线中任意一根出现完整同向信号即可加仓，
+    #   不再只认最新收盘那一根（避免信号K线被后续小K线顶掉而错过加仓）。默认 3 根。
+    ma_add_lookback: int = field(default_factory=lambda: _get_int("MA_ADD_LOOKBACK", 3))
     # 中继加仓倍数：加仓后目标仓位 = 当前仓位 × 该倍数（默认 1.5，即加到 1.5 倍；可用 MA_ADD_MULTIPLIER 覆盖）
     ma_add_multiplier: float = field(default_factory=lambda: _get_float("MA_ADD_MULTIPLIER", 1.5))
     # v2.9 大K线后反转减半仓：15分钟K线实体涨跌幅绝对值 ≥ ma_bigk_pct 视为大K线
