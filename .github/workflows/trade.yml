@@ -58,6 +58,7 @@ jobs:
       MA_CUT2_RATIO: 0.5
       MA_BREAK20_COOLDOWN: 10
       MA_ADD_BARS: 10
+      MA_ADD_LOOKBACK: 3
       MA_ADD_MULTIPLIER: 1.5
       MA_BIGK_PCT: 0.10
       MA_DOJI_PCT: 0.002
