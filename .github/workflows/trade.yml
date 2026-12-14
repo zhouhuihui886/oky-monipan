@@ -44,7 +44,9 @@ jobs:
       POS_MODE: hedge
       MARGIN_MODE: isolated
       LEVERAGE: 10
-      MA_BIG_BODY_PCT: 0.01
+      MA_BIG_BODY_PCT: 0.006
+      MA_ADD_BODY_PCT: 0.01
+      MA_MAX_WICK_RATIO: 0.30
       MA_VOL_MULT: 2.0
       MA_VOL_LOOKBACK: 20
       MA_STOP_BELOW: 0.025

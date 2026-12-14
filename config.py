@@ -109,7 +109,13 @@ class Config:
 
     # 均线排列策略（ma）：MA5/10/20/60/120 + 放量突破
     # 中大阳/阴线定义：实体涨跌幅 >= ma_big_body_pct
-    ma_big_body_pct: float = field(default_factory=lambda: _get_float("MA_BIG_BODY_PCT", 0.01))
+    # 2026-12-14：开仓实体门槛由 1.0% 下调为 0.6%（仅新开仓生效；加仓 MAADD 沿用 ma_add_body_pct=1.0% 不变）
+    ma_big_body_pct: float = field(default_factory=lambda: _get_float("MA_BIG_BODY_PCT", 0.006))
+    # 同向信号加仓（MAADD）沿用的实体门槛：保持原 1.0% 不变，不随开仓门槛下调
+    ma_add_body_pct: float = field(default_factory=lambda: _get_float("MA_ADD_BODY_PCT", 0.01))
+    # 开仓K线影线限制（仅新开仓校验，加仓不校验）：
+    # 影线总长 = 上影线 + 下影线；要求 影线总长 <= 实体长度 × ma_max_wick_ratio（默认 0.30，即影线最多为实体的 30%）
+    ma_max_wick_ratio: float = field(default_factory=lambda: _get_float("MA_MAX_WICK_RATIO", 0.30))
     # 量能确认：当根成交量 >= 前 ma_vol_lookback 根均量 × ma_vol_mult
     ma_vol_mult: float = field(default_factory=lambda: _get_float("MA_VOL_MULT", 2.0))
     ma_vol_lookback: int = field(default_factory=lambda: _get_int("MA_VOL_LOOKBACK", 20))
