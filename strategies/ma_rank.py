@@ -13,7 +13,9 @@
 5. 实体收盘位置（v2.1 新增）：15分钟 K 线实体【收盘价】
    - 做多：必须收在全部五条均线之上（last_close > max(五线)）
    - 做空：必须收在全部五条均线之下（last_close < min(五线)）
-6. 影线（2026-12-14 新增，仅开仓）：允许有影线，但影线总长（上影线+下影线）<= 实体长度 × ma_max_wick_ratio（默认 30%）
+6. 影线（2026-12-15 改为方向相关，仅开仓）：顺势影线不限、逆势影线受限
+   - 做多：下影线是顺势信号（越长越好，不限）；上影线是逆势反抗，必须 <= 实体 × 20%
+   - 做空：上影线是顺势信号（越长越好，不限）；下影线是逆势反抗，必须 <= 实体 × 20%
 7. 所有信号均基于【已收盘】K 线，收盘确认后才生效
 
 ## 持仓管理（动态止盈 + 中继加仓，v2.3）
@@ -96,7 +98,7 @@ class MaRankStrategy(Strategy):
                                 closed, ma5, ma10, ma20, ma60, ma120, live_bar)
 
         # ---------- 开仓信号（v2 排列逻辑；与同向加仓共用 _entry_bar 逻辑，但参数各自独立） ----------
-        # 新开仓：实体门槛 ma_big_body_pct(0.6%) + 影线校验（影线 <= 实体×30%）；
+        # 新开仓：实体门槛 ma_big_body_pct(0.6%) + 方向相关影线校验（逆势影线 <= 实体×20%，顺势影线不限）；
         # 加仓（_manage 中 MAADD）另传 body_thr=ma_add_body_pct(1.0%)、check_wick=False，口径不变
         entry_side, base_reason, why = self._entry_bar(
             closed, ma5, ma10, ma20, ma60, ma120,
@@ -116,7 +118,8 @@ class MaRankStrategy(Strategy):
         body_thr: 实体涨跌幅门槛；None 时取 config.ma_big_body_pct。
              新开仓传 ma_big_body_pct(0.6%)；MAADD 加仓传 ma_add_body_pct(1.0%，保持原口径)。
         check_wick: 是否校验影线（默认 False）。
-             新开仓传 True：影线总长（上影线+下影线）<= 实体长度 × ma_max_wick_ratio(30%)；
+             新开仓传 True：方向相关——做多限制上影线、做空限制下影线，
+                 逆势影线 <= 实体长度 × ma_max_wick_ratio(20%)，顺势影线不限；
              加仓传 False：不校验影线，维持原口径。
         """
         if body_thr is None:
@@ -151,18 +154,24 @@ class MaRankStrategy(Strategy):
         big_bull = body_pct >= body_thr
         big_bear = -body_pct >= body_thr
 
-        # 影线（2026-12-14 新增，仅开仓校验，check_wick=True 时生效）：
-        # 影线总长 = 上影线(high - max(open, close)) + 下影线(min(open, close) - low)
-        # 要求 影线总长 <= 实体长度 × ma_max_wick_ratio（默认 0.30，即影线最多为实体的 30%）
+        # 影线（2026-12-15 改为方向相关，仅开仓校验，check_wick=True 时生效）：
+        #   顺势影线 = 趋势延续信号，越长越好，不限制：
+        #     做空(阴线)的上影线(high-open)、做多(阳线)的下影线(open-low)
+        #   逆势影线 = 反抗信号，必须短，<= 实体长度 × ma_max_wick_ratio（默认 0.20）：
+        #     做空的下影线(close-low)、做多的上影线(high-close)
+        #   只要逆势影线那一侧超限即放弃；顺势侧任意长都放行。
         bar_h = float(closed[idx][2])
         bar_l = float(closed[idx][3])
         body_len = abs(last_close - last_o)
         upper_wick = max(0.0, bar_h - max(last_o, last_close))
         lower_wick = max(0.0, min(last_o, last_close) - bar_l)
-        wick_len = upper_wick + lower_wick
-        wick_ratio = (wick_len / body_len) if body_len > 0 else float("inf")   # 影线/实体
-        wick_ok = body_len > 0 and wick_ratio <= self.config.ma_max_wick_ratio
-        wick_pass = wick_ok if check_wick else True
+        up_ratio = (upper_wick / body_len) if body_len > 0 else float("inf")   # 上影/实体
+        dn_ratio = (lower_wick / body_len) if body_len > 0 else float("inf")   # 下影/实体
+        # 做多：上影是逆势，限制；做空：下影是逆势，限制
+        long_wick_ok = body_len > 0 and up_ratio <= self.config.ma_max_wick_ratio
+        short_wick_ok = body_len > 0 and dn_ratio <= self.config.ma_max_wick_ratio
+        wick_pass_long = long_wick_ok if check_wick else True
+        wick_pass_short = short_wick_ok if check_wick else True
 
         lookback = self.config.ma_vol_lookback
         avg_vol = (sum(vols[idx - lookback:idx]) / lookback) if len(vols[:idx]) >= lookback else 0
@@ -174,18 +183,18 @@ class MaRankStrategy(Strategy):
         close_above_five = last_close > five_max
         close_below_five = last_close < five_min
 
-        wick_pct_txt = f"{wick_ratio*100:.1f}%" if body_len > 0 else "∞"
+        wick_txt = (f"上影{up_ratio*100:.0f}%/下影{dn_ratio*100:.0f}%" if body_len > 0 else "影线∞")
         base_reason = (
             f"MA5={m5:.2f} MA10={m10:.2f} MA20={m20:.2f} MA60={m60:.2f} MA120={m120:.2f} "
-            f"实体={body_pct*100:.2f}% 影线/实体={wick_pct_txt} 量比={vols[idx]/avg_vol:.1f}x "
+            f"实体={body_pct*100:.2f}% {wick_txt} 量比={vols[idx]/avg_vol:.1f}x "
             f"收盘={'站上五线' if close_above_five else ('跌破五线' if close_below_five else '五线内')}"
             if avg_vol > 0 else "均量=0"
         )
 
         side = None
-        if bull and diverge_up and big_bull and vol_burst and close_above_five and wick_pass:
+        if bull and diverge_up and big_bull and vol_burst and close_above_five and wick_pass_long:
             side = "long"
-        elif bear and diverge_down and big_bear and vol_burst and close_below_five and wick_pass:
+        elif bear and diverge_down and big_bear and vol_burst and close_below_five and wick_pass_short:
             side = "short"
 
         why = []
@@ -193,14 +202,14 @@ class MaRankStrategy(Strategy):
             why.append("三线集体在60上方" + ("" if diverge_up else "(未发散)"))
             if not close_above_five:
                 why.append("收盘未站上五线")
-            if not wick_pass:
-                why.append(f"影线超限({wick_pct_txt}>实体×{self.config.ma_max_wick_ratio*100:.0f}%)")
+            if not wick_pass_long:
+                why.append(f"上影超限({up_ratio*100:.0f}%>实体×{self.config.ma_max_wick_ratio*100:.0f}%)")
         elif bear:
             why.append("三线集体在60下方" + ("" if diverge_down else "(未发散)"))
             if not close_below_five:
                 why.append("收盘未跌破五线")
-            if not wick_pass:
-                why.append(f"影线超限({wick_pct_txt}>实体×{self.config.ma_max_wick_ratio*100:.0f}%)")
+            if not wick_pass_short:
+                why.append(f"下影超限({dn_ratio*100:.0f}%>实体×{self.config.ma_max_wick_ratio*100:.0f}%)")
         else:
             why.append("无大周期排列")
         return side, base_reason, why
