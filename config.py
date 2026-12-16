@@ -157,6 +157,10 @@ class Config:
     ma_bigk_ratio: float = field(default_factory=lambda: _get_float("MA_BIGK_RATIO", 0.5))
     # 大K反转减半后需走够的冷却根数（默认 2 根，防同一段行情每根K线重复减）
     ma_bigk_cooldown: int = field(default_factory=lambda: _get_int("MA_BIGK_COOLDOWN", 2))
+    # v3.3 触碰 MA60 减半仓：最新K线最高/最低价触碰最新MA60即减半，不等收盘、不看盈亏（止盈止损都适用）
+    ma_cut60_ratio: float = field(default_factory=lambda: _get_float("MA_CUT60_RATIO", 0.5))
+    # 触碰MA60减半后需走够的冷却根数（默认10根，防同一段行情每根K线反复触碰重复减）
+    ma_cut60_cooldown: int = field(default_factory=lambda: _get_int("MA_CUT60_COOLDOWN", 10))
 
     # 风控
     max_single_loss_pct: float = field(default_factory=lambda: _get_float("MAX_SINGLE_LOSS_PCT", 0.02))
