@@ -26,6 +26,9 @@
                      -> 减半；每次重新起算，可无限次重复
 - 破MA20减半（MACUT20）：实体反向跌破/涨破【最新】MA20，且距上次动作走够冷却根数
                         -> 减半；可无限次重复
+- 触碰MA60减半（MACUT60，v3.3）：最新K线最高/最低价触碰【最新】MA60，不等收盘、不看盈亏
+                        -> 立即减半（止盈止损都适用）；距上次动作走够 ma_cut60_cooldown 根，
+                        可无限次重复；优先级紧跟MA120全平
 - 大K后反转减半（MACUTBIG，v2.9）：倒数第二根为实体涨跌幅≥10%的大阳/大阴线，
                     且最新一根（已收盘）出现衰竭反转——大阳后收阴线/十字星，或大阴后收阳线/十字星
                     -> 立即减半；距上次动作走够 ma_bigk_cooldown 根才认可，可无限次重复
@@ -296,6 +299,8 @@ class MaRankStrategy(Strategy):
     #    "新的横盘"，每次重新起算、可无限次触发；靠"距上次减仓已走够 ma_flat_bars 根"防重复。
     # 3) 破MA20减半（MACUT20）：实体反向跌破/涨破【最新】MA20，可无限次；靠"上次减仓后
     #    先横盘整理再实体突破"确认，避免一根K线内连续减。
+    # 3.2) 触碰MA60减半（MACUT60，v3.3）：最新K线最高/最低价触碰【最新】MA60即减半，
+    #     不等收盘、不看盈亏（止盈止损都适用），优先级紧跟MA120全平；靠 ma_cut60_cooldown 冷却。
     # 4) 中继加仓（MAADD）：浮盈 + 顺方向走过一段 + 一段横盘整理 + 整理后第一根
     #    "站上/跌破五线的带量中大K线"收盘 -> 加仓到当前仓位的 1.5 倍。
     #    加仓后 last_action_ts 更新，需重新走够根数才会再次加仓。
@@ -318,6 +323,7 @@ class MaRankStrategy(Strategy):
         bars_since_action = (now - last_ts) / tf_ms if last_ts > 0 else 9999
         cut1_n = self.exchange.count_cut_tags(symbol, since, self.exchange.CUT_TAG1)
         cut20_n = self.exchange.count_cut_tags(symbol, since, self.exchange.CUT_TAG20)
+        cut60_n = self.exchange.count_cut_tags(symbol, since, self.exchange.CUT_TAG60)
         bigk_n = self.exchange.count_cut_tags(symbol, since, self.exchange.CUT_TAG_BIGK)
         add_n = self.exchange.count_cut_tags(symbol, since, self.exchange.CUT_TAG_ADD)
 
@@ -333,6 +339,24 @@ class MaRankStrategy(Strategy):
         if side == "short" and live_high >= m120:
             return Signal(symbol, "flat", 0,
                           f"空仓全平: 最高价触碰最新MA120({live_high:.2f}>={m120:.2f})")
+
+        # ===== 1.2) 触碰 MA60 减半（MACUT60，v3.3） =====
+        # 用最新一根K线(可能未收盘)的最高/最低价触碰【最新】MA60 即减半，不等收盘、不看实体、不看盈亏。
+        # 止盈止损都适用：只要触碰就减，与 floating_profit 无关。
+        # 做多：最低价跌到/跌破 MA60(live_low<=m60)；做空：最高价涨到/涨破 MA60(live_high>=m60)。
+        # 冷却 bars_since_action>=ma_cut60_cooldown 防同一段行情每5分钟反复触碰重复减，可无限次重复。
+        # 优先级紧跟 MA120 全平：MA120 全平先判（更极端），未全平才看 MA60 减半。
+        touch60 = ((side == "long" and live_low <= m60) or
+                   (side == "short" and live_high >= m60))
+        if touch60 and bars_since_action >= self.config.ma_cut60_cooldown:
+            sig = self._cut(symbol, side, amount, self.config.ma_cut60_ratio,
+                            self.exchange.CUT_TAG60,
+                            f"{'多' if side=='long' else '空'}仓"
+                            f"{'最低' if side=='long' else '最高'}价触碰最新MA60"
+                            f"({(live_low if side=='long' else live_high):.2f}"
+                            f"{'<=' if side=='long' else '>='}{m60:.2f})减半(第{cut60_n+1}次)")
+            if sig:
+                return sig
 
         # ===== 1.5) 大K线后反转减半（MACUTBIG，v2.9） =====
         # 倒数第二根为实体涨跌幅≥ma_bigk_pct(默认10%)的大阳/大阴线，且最新一根已收盘K线出现衰竭反转：
@@ -449,9 +473,9 @@ class MaRankStrategy(Strategy):
             logger.info(f"[{symbol}] {reason}")
             return Signal(symbol, side, target, reason, tag=self.exchange.CUT_TAG_ADD)
 
-        note = (f"横盘减{cut1_n}次/破MA20减{cut20_n}次/大K减{bigk_n}次/加仓{add_n}次; "
+        note = (f"横盘减{cut1_n}次/破MA20减{cut20_n}次/触MA60减{cut60_n}次/大K减{bigk_n}次/加仓{add_n}次; "
                 f"距上次动作{bars_since_action:.0f}根; "
-                f"{'新横盘' if is_new_flat else '非横盘'}; 等MA120全平")
+                f"{'新横盘' if is_new_flat else '非横盘'}; 等MA120全平/MA60触碰减半")
         return Signal(symbol, "hold", 0, f"持仓{side}持有({note})")
 
     def _cut(self, symbol, side, amount, ratio, tag, reason):
