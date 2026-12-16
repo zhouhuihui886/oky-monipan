@@ -67,6 +67,9 @@ jobs:
       MA_DOJI_PCT: 0.002
       MA_BIGK_RATIO: 0.5
       MA_BIGK_COOLDOWN: 2
+      # v3.3 触碰MA60减半仓：最新K线最高/最低价触碰即减半，不等收盘、止盈止损都适用
+      MA_CUT60_RATIO: 0.5
+      MA_CUT60_COOLDOWN: 10
       MAX_SINGLE_LOSS_PCT: 0.2
       MAX_DAILY_LOSS_PCT: 0.10
       MAX_POSITIONS: 3
