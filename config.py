@@ -116,7 +116,8 @@ class Config:
     # 开仓逆势影线限制（仅新开仓校验，加仓不校验；2026-12-15 由"总影线<=实体30%"改为方向相关）：
     # 顺势影线不限（做多的下影线、做空的上影线——越长越好，是趋势延续信号）；
     # 逆势影线受限（做多的上影线、做空的下影线——反抗信号，必须 <= 实体长度 × ma_max_wick_ratio）
-    ma_max_wick_ratio: float = field(default_factory=lambda: _get_float("MA_MAX_WICK_RATIO", 0.20))
+    # v3.2 / 2026-12-16：逆势影线上限由 0.20 放宽回 0.30（即最多不超过实体的30%）
+    ma_max_wick_ratio: float = field(default_factory=lambda: _get_float("MA_MAX_WICK_RATIO", 0.30))
     # 量能确认：当根成交量 >= 前 ma_vol_lookback 根均量 × ma_vol_mult
     ma_vol_mult: float = field(default_factory=lambda: _get_float("MA_VOL_MULT", 2.0))
     ma_vol_lookback: int = field(default_factory=lambda: _get_int("MA_VOL_LOOKBACK", 20))
