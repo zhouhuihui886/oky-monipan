@@ -46,8 +46,8 @@ jobs:
       LEVERAGE: 10
       MA_BIG_BODY_PCT: 0.006
       MA_ADD_BODY_PCT: 0.01
-      # 逆势影线上限（2026-12-15 方向相关）：做多限上影/做空限下影，顺势影线不限
-      MA_MAX_WICK_RATIO: 0.20
+      # 逆势影线上限（方向相关）：做多限上影/做空限下影(最多不超过实体30%)，顺势影线不限
+      MA_MAX_WICK_RATIO: 0.30
       MA_VOL_MULT: 2.0
       MA_VOL_LOOKBACK: 20
       MA_STOP_BELOW: 0.025
