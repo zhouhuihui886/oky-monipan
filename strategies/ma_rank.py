@@ -13,9 +13,9 @@
 5. 实体收盘位置（v2.1 新增）：15分钟 K 线实体【收盘价】
    - 做多：必须收在全部五条均线之上（last_close > max(五线)）
    - 做空：必须收在全部五条均线之下（last_close < min(五线)）
-6. 影线（2026-12-15 改为方向相关，仅开仓）：顺势影线不限、逆势影线受限
-   - 做多：下影线是顺势信号（越长越好，不限）；上影线是逆势反抗，必须 <= 实体 × 20%
-   - 做空：上影线是顺势信号（越长越好，不限）；下影线是逆势反抗，必须 <= 实体 × 20%
+6. 影线（方向相关，仅开仓）：顺势影线不限、逆势影线受限
+   - 做多：下影线是顺势信号（越长越好，不限）；上影线是逆势反抗，必须 <= 实体 × 30%
+   - 做空：上影线是顺势信号（越长越好，不限）；下影线是逆势反抗，必须 <= 实体 × 30%
 7. 所有信号均基于【已收盘】K 线，收盘确认后才生效
 
 ## 持仓管理（动态止盈 + 中继加仓，v2.3）
@@ -98,7 +98,7 @@ class MaRankStrategy(Strategy):
                                 closed, ma5, ma10, ma20, ma60, ma120, live_bar)
 
         # ---------- 开仓信号（v2 排列逻辑；与同向加仓共用 _entry_bar 逻辑，但参数各自独立） ----------
-        # 新开仓：实体门槛 ma_big_body_pct(0.6%) + 方向相关影线校验（逆势影线 <= 实体×20%，顺势影线不限）；
+        # 新开仓：实体门槛 ma_big_body_pct(0.6%) + 方向相关影线校验（逆势影线 <= 实体×30%，顺势影线不限）；
         # 加仓（_manage 中 MAADD）另传 body_thr=ma_add_body_pct(1.0%)、check_wick=False，口径不变
         entry_side, base_reason, why = self._entry_bar(
             closed, ma5, ma10, ma20, ma60, ma120,
@@ -119,7 +119,7 @@ class MaRankStrategy(Strategy):
              新开仓传 ma_big_body_pct(0.6%)；MAADD 加仓传 ma_add_body_pct(1.0%，保持原口径)。
         check_wick: 是否校验影线（默认 False）。
              新开仓传 True：方向相关——做多限制上影线、做空限制下影线，
-                 逆势影线 <= 实体长度 × ma_max_wick_ratio(20%)，顺势影线不限；
+                 逆势影线 <= 实体长度 × ma_max_wick_ratio(30%)，顺势影线不限；
              加仓传 False：不校验影线，维持原口径。
         """
         if body_thr is None:
@@ -154,10 +154,10 @@ class MaRankStrategy(Strategy):
         big_bull = body_pct >= body_thr
         big_bear = -body_pct >= body_thr
 
-        # 影线（2026-12-15 改为方向相关，仅开仓校验，check_wick=True 时生效）：
+        # 影线（方向相关，仅开仓校验，check_wick=True 时生效）：
         #   顺势影线 = 趋势延续信号，越长越好，不限制：
         #     做空(阴线)的上影线(high-open)、做多(阳线)的下影线(open-low)
-        #   逆势影线 = 反抗信号，必须短，<= 实体长度 × ma_max_wick_ratio（默认 0.20）：
+        #   逆势影线 = 反抗信号，必须短，<= 实体长度 × ma_max_wick_ratio（默认 0.30）：
         #     做空的下影线(close-low)、做多的上影线(high-close)
         #   只要逆势影线那一侧超限即放弃；顺势侧任意长都放行。
         bar_h = float(closed[idx][2])
@@ -400,7 +400,7 @@ class MaRankStrategy(Strategy):
         #   取最近一根命中的信号用于 reason 展示；按"从新到旧"顺序，最新优先。
         # 触发口径：大周期排列+发散+放量+实体+收盘站上/跌破五线，与开仓共用 _entry_bar；
         #   ★2026-12-14 起加仓要求保持不变：实体门槛仍为 ma_add_body_pct(默认1.0%)，不校验影线；
-        #     开仓的新门槛 MA_BIG_BODY_PCT(0.6%) 与方向相关影线限制(逆势<=实体×20%)只作用于新开仓。
+        #     开仓的新门槛 MA_BIG_BODY_PCT(0.6%) 与方向相关影线限制(逆势<=实体×30%)只作用于新开仓。
         # 只要当前持仓方向 = 回溯窗口内某根的开仓信号方向，就加仓：目标 = 现有 × 2
         #   （加仓量 = 现有量的1倍，如 BTC 0.1 → 0.2）。
         # 约束（v2.8 共享风险池）：加仓后本品种占用仍须 ≤ 权益×ma_per_symbol_risk_pct(5%)，
