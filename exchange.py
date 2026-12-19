@@ -65,6 +65,22 @@ class OkxExchange:
             raise RuntimeError(f"{symbol} 无法获取最新价")
         return float(price)
 
+    def get_funding_rate(self, symbol: str):
+        """当前资金费率（小数，如 0.0001 = 0.01%）。
+
+        OKX 永续合约资金费率：正数=多头付空头，负数=空头付多头。
+        取不到时返回 None（调用方据此跳过费率过滤，避免接口抖动误伤开仓）。
+        """
+        try:
+            fr = self.ex.fetch_funding_rate(symbol)
+            rate = fr.get("fundingRate")
+            if rate is None:
+                return None
+            return float(rate)
+        except Exception as e:
+            logger.warning(f"{symbol} 获取资金费率失败（本次跳过费率过滤）: {e}")
+            return None
+
     def get_equity(self) -> float:
         """账户 USDT 权益。"""
         balance = self.ex.fetch_balance()
