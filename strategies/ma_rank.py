@@ -17,6 +17,11 @@
    - 做多：下影线是顺势信号（越长越好，不限）；上影线是逆势反抗，必须 <= 实体 × 30%
    - 做空：上影线是顺势信号（越长越好，不限）；下影线是逆势反抗，必须 <= 实体 × 30%
 7. 所有信号均基于【已收盘】K 线，收盘确认后才生效
+8. （v3.4 / 2026-12-19）开仓前置过滤——满足上述开仓信号后、真正下单前再确认，不满足则放弃本次开仓：
+   - 资金费率：做多时当前费率 >= +0.01% 不做多；做空时当前费率 <= -0.01% 不做空；
+     费率取不到时放行（避免接口抖动误伤开仓）。仅作用于新开仓，不影响加仓/持仓管理。
+   - 止损空间：开仓价距全平线 MA120 的绝对距离超过币种上限则不做
+     （BTC>1500U / ETH>80U / SOL>1.5U），止损空间太大不做。
 
 ## 持仓管理（动态止盈 + 中继加仓，v2.3）
 所有判断基于【已收盘】15分钟K线，状态从订单 tag 重建（云端无状态）：
@@ -227,6 +232,28 @@ class MaRankStrategy(Strategy):
         if price_now <= 0:
             return Signal(symbol, "hold", 0, "无法获取现价")
 
+        # ===== v3.4 开仓前置过滤（2026-12-19，满足开仓信号后、真正下单前再确认）=====
+        # 1) 资金费率：做多时费率 >= +limit 放弃（避免高位做多承担高额资金费）；
+        #             做空时费率 <= -limit 放弃（避免空头承担高额资金费）。
+        #    取不到费率(None)时放行，避免接口抖动误伤正常开仓。
+        funding_rate = self.exchange.get_funding_rate(symbol)
+        if funding_rate is not None:
+            limit = self.config.ma_funding_rate_limit
+            if side == "long" and funding_rate >= limit:
+                return Signal(symbol, "hold", 0,
+                              f"资金费率过高({funding_rate*100:.4f}% >= +{limit*100:.2f}%)，不做多")
+            if side == "short" and funding_rate <= -limit:
+                return Signal(symbol, "hold", 0,
+                              f"资金费率过低({funding_rate*100:.4f}% <= -{limit*100:.2f}%)，不做空")
+
+        # 2) 止损空间：开仓价距全平线 MA120 的绝对距离超过币种上限则放弃（止损空间太大不做）
+        gap_max = self.config.ma_stop_gap_max.get(symbol)
+        gap_abs = abs(price_now - stop)
+        if gap_max is not None and gap_abs > gap_max:
+            return Signal(symbol, "hold", 0,
+                          f"止损空间过大(现价{price_now:.2f}距MA120={stop:.2f}相差{gap_abs:.2f}"
+                          f">{gap_max:.2f})，不做")
+
         dist = abs(price_now - stop) / price_now
         dist = max(dist, self.config.ma_stop_below)  # 防止贴着 MA120 时仓位爆炸
         if dist <= 0.001:
@@ -257,8 +284,9 @@ class MaRankStrategy(Strategy):
 
         amount = contracts * contract_size
         actual_risk = amount * price_now * dist
+        fr_txt = f"{funding_rate*100:+.4f}%" if funding_rate is not None else "N/A"
         reason = (f"{side}开仓: 大周期排列+发散+{'阳' if side=='long' else '阴'}线放量 | "
-                  f"全平线MA120={stop:.2f} 距离={dist*100:.1f}% 仓位={contracts}张 "
+                  f"全平线MA120={stop:.2f} 距离={dist*100:.1f}% 资金费率={fr_txt} 仓位={contracts}张 "
                   f"止损金额≈{actual_risk:.0f}U")
         logger.info(f"[{symbol}] {reason}")
         return Signal(symbol, side, amount, reason)
