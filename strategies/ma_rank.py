@@ -17,10 +17,11 @@
    - 做多：下影线是顺势信号（越长越好，不限）；上影线是逆势反抗，必须 <= 实体 × 30%
    - 做空：上影线是顺势信号（越长越好，不限）；下影线是逆势反抗，必须 <= 实体 × 30%
 7. 所有信号均基于【已收盘】K 线，收盘确认后才生效
-8. （v3.4 / 2026-12-19）开仓前置过滤——满足上述开仓信号后、真正下单前再确认，不满足则放弃本次开仓：
+8. （v3.4 / 2026-12-19，v3.5 扩展到加仓）开仓/加仓前置过滤——满足开仓或加仓信号后、真正下单前
+   再确认，不满足则放弃本次开仓或加仓。开仓与加仓共用同一实现 _entry_filters，口径完全一致：
    - 资金费率：做多时当前费率 >= +0.01% 不做多；做空时当前费率 <= -0.01% 不做空；
-     费率取不到时放行（避免接口抖动误伤开仓）。仅作用于新开仓，不影响加仓/持仓管理。
-   - 止损空间：开仓价距全平线 MA120 的绝对距离超过币种上限则不做
+     费率取不到时放行（避免接口抖动误伤）。
+   - 止损空间：价格距全平线 MA120 的绝对距离超过币种上限则不做
      （BTC>1500U / ETH>80U / SOL>1.5U），止损空间太大不做。
 
 ## 持仓管理（动态止盈 + 中继加仓，v2.3）
@@ -45,6 +46,8 @@
                     前提：加仓后三币种总风险仍 ≤ 权益×10%，超预算则缩减/放弃；
                     距上次动作需走够 ma_add_bars(10) 根冷却才认可为新信号。
                     v2.7 仅认最新一根收盘信号，v3.0 回溯多根以防信号被后续小K线顶掉。
+                    v3.5 起：加仓还须通过第8条两道前置过滤（资金费率 + 止损空间MA120距离），
+                    与开仓共用 _entry_filters 同一实现，不满足则放弃本次加仓。
 - 取消保本损：离场完全交给 MA120 全平 + 两条可重复的减半规则
 
 ## 仓位管理（用户规则，v2.8 共享风险池）
@@ -222,6 +225,33 @@ class MaRankStrategy(Strategy):
             why.append("无大周期排列")
         return side, base_reason, why
 
+    # ---------- 开仓/加仓共用前置过滤（v3.4 引入，v3.5 扩展到加仓） ----------
+
+    def _entry_filters(self, symbol: str, side: str, price_now: float, ma120: float):
+        """满足开仓/加仓信号后、真正下单前再确认的两道过滤，开仓与加仓共用同一实现，口径完全一致。
+
+        返回 (funding_rate, block_reason)：block_reason 为 None 表示放行，否则为拦截原因。
+        1) 资金费率：做多时费率 >= +limit 放弃、做空时费率 <= -limit 放弃；取不到费率(None)放行，
+           避免接口抖动误伤。
+        2) 止损空间：价格距全平线 MA120 的绝对距离超过币种上限则放弃（止损空间太大不做）。
+        """
+        funding_rate = self.exchange.get_funding_rate(symbol)
+        if funding_rate is not None:
+            limit = self.config.ma_funding_rate_limit
+            if side == "long" and funding_rate >= limit:
+                return (funding_rate,
+                        f"资金费率过高({funding_rate*100:.4f}% >= +{limit*100:.2f}%)，不做多")
+            if side == "short" and funding_rate <= -limit:
+                return (funding_rate,
+                        f"资金费率过低({funding_rate*100:.4f}% <= -{limit*100:.2f}%)，不做空")
+        gap_max = self.config.ma_stop_gap_max.get(symbol)
+        gap_abs = abs(price_now - ma120)
+        if gap_max is not None and gap_abs > gap_max:
+            return (funding_rate,
+                    f"止损空间过大(现价{price_now:.2f}距MA120={ma120:.2f}相差{gap_abs:.2f}"
+                    f">{gap_max:.2f})，不做")
+        return (funding_rate, None)
+
     # ---------- 开仓：按止损空间倒推仓位 ----------
 
     def _entry_signal(self, symbol: str, side: str, equity: float,
@@ -232,27 +262,10 @@ class MaRankStrategy(Strategy):
         if price_now <= 0:
             return Signal(symbol, "hold", 0, "无法获取现价")
 
-        # ===== v3.4 开仓前置过滤（2026-12-19，满足开仓信号后、真正下单前再确认）=====
-        # 1) 资金费率：做多时费率 >= +limit 放弃（避免高位做多承担高额资金费）；
-        #             做空时费率 <= -limit 放弃（避免空头承担高额资金费）。
-        #    取不到费率(None)时放行，避免接口抖动误伤正常开仓。
-        funding_rate = self.exchange.get_funding_rate(symbol)
-        if funding_rate is not None:
-            limit = self.config.ma_funding_rate_limit
-            if side == "long" and funding_rate >= limit:
-                return Signal(symbol, "hold", 0,
-                              f"资金费率过高({funding_rate*100:.4f}% >= +{limit*100:.2f}%)，不做多")
-            if side == "short" and funding_rate <= -limit:
-                return Signal(symbol, "hold", 0,
-                              f"资金费率过低({funding_rate*100:.4f}% <= -{limit*100:.2f}%)，不做空")
-
-        # 2) 止损空间：开仓价距全平线 MA120 的绝对距离超过币种上限则放弃（止损空间太大不做）
-        gap_max = self.config.ma_stop_gap_max.get(symbol)
-        gap_abs = abs(price_now - stop)
-        if gap_max is not None and gap_abs > gap_max:
-            return Signal(symbol, "hold", 0,
-                          f"止损空间过大(现价{price_now:.2f}距MA120={stop:.2f}相差{gap_abs:.2f}"
-                          f">{gap_max:.2f})，不做")
+        # ===== 开仓前置过滤（v3.4 引入，v3.5 起与加仓共用 _entry_filters 同一实现）=====
+        funding_rate, block_reason = self._entry_filters(symbol, side, price_now, stop)
+        if block_reason:
+            return Signal(symbol, "hold", 0, block_reason)
 
         dist = abs(price_now - stop) / price_now
         dist = max(dist, self.config.ma_stop_below)  # 防止贴着 MA120 时仓位爆炸
@@ -473,9 +486,16 @@ class MaRankStrategy(Strategy):
         if entry_side == side and bars_since_action >= self.config.ma_add_bars:
             if hit_idx > 1:
                 entry_reason = f"[回溯第{hit_idx}根收盘信号] {entry_reason}"
+            price_now = self.exchange.get_ticker_price(symbol) or price
+            # ===== v3.5 加仓前置过滤（与开仓共用 _entry_filters，口径完全一致）=====
+            # 做多加仓费率>=+limit / 做空加仓费率<=-limit 不加；现价距MA120超过币种上限不加。
+            fr_add, block_reason = self._entry_filters(symbol, side, price_now, m120)
+            if block_reason:
+                logger.info(f"[{symbol}] 同向信号加仓被前置过滤拦截: {block_reason}")
+                return Signal(symbol, "hold", 0, f"加仓前置过滤拦截: {block_reason}")
+            fr_txt = f"{fr_add*100:+.4f}%" if fr_add is not None else "N/A"
             target = amount * 2.0   # 翻倍：加仓量 = 现有量的1倍
             budget = self._risk_budget(equity, symbol)   # 该品种剩余预算（份额 - 已占用）
-            price_now = self.exchange.get_ticker_price(symbol) or price
             add_qty = target - amount
             add_risk = add_qty * price_now * self.config.ma_est_risk_per_pos
             if budget <= 0 or add_risk > budget:
@@ -493,10 +513,10 @@ class MaRankStrategy(Strategy):
                               f"{self.config.ma_global_risk_pct*100:.0f}%)，放弃")
                     logger.info(f"[{symbol}] {reason}")
                     return Signal(symbol, "hold", 0, reason)
-                reason = (f"同向信号加仓(第{add_n+1}次,受总风险预算缩减): {entry_reason}; "
+                reason = (f"同向信号加仓(第{add_n+1}次,受总风险预算缩减): {entry_reason} 资金费率={fr_txt}; "
                           f"{amount:.4f}->{target:.4f} 剩余预算≈{budget:.0f}U")
             else:
-                reason = (f"同向信号加仓(第{add_n+1}次): {entry_reason}; "
+                reason = (f"同向信号加仓(第{add_n+1}次): {entry_reason} 资金费率={fr_txt}; "
                           f"{amount:.4f}->{target:.4f}")
             logger.info(f"[{symbol}] {reason}")
             return Signal(symbol, side, target, reason, tag=self.exchange.CUT_TAG_ADD)
