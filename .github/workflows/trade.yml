@@ -70,6 +70,12 @@ jobs:
       # v3.3 触碰MA60减半仓：最新K线最高/最低价触碰即减半，不等收盘、止盈止损都适用
       MA_CUT60_RATIO: 0.5
       MA_CUT60_COOLDOWN: 10
+      # v3.4 开仓前置过滤：资金费率 >=+0.01% 不做多、<=-0.01% 不做空
+      MA_FUNDING_RATE_LIMIT: 0.0001
+      # v3.4 止损空间上限：开仓价距MA120绝对距离(U)超过则不做，止损空间太大
+      MA_STOP_GAP_MAX_BTC: 1500
+      MA_STOP_GAP_MAX_ETH: 80
+      MA_STOP_GAP_MAX_SOL: 1.5
       MAX_SINGLE_LOSS_PCT: 0.2
       MAX_DAILY_LOSS_PCT: 0.10
       MAX_POSITIONS: 3
