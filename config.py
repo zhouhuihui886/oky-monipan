@@ -162,6 +162,19 @@ class Config:
     # 触碰MA60减半后需走够的冷却根数（默认10根，防同一段行情每根K线反复触碰重复减）
     ma_cut60_cooldown: int = field(default_factory=lambda: _get_int("MA_CUT60_COOLDOWN", 10))
 
+    # ---- v3.4 开仓前置过滤（2026-12-19，满足开仓信号后、真正开仓前再确认）----
+    # 资金费率阈值：做多时费率 >= +limit 放弃（避免高位付高额资金费）；
+    #               做空时费率 <= -limit 放弃（避免空头付高额资金费）。
+    # 0.0001 = 0.01%。取不到费率时不过滤（放行），避免接口抖动误伤开仓。
+    ma_funding_rate_limit: float = field(default_factory=lambda: _get_float("MA_FUNDING_RATE_LIMIT", 0.0001))
+    # 止损空间上限：开仓价距全平线 MA120 的绝对距离（美元）超过该币种上限则放弃，
+    # 止损空间太大不做。与 ma_stop_below（最小距离兜底，防仓位爆炸）互为上下界，不冲突。
+    ma_stop_gap_max: dict = field(default_factory=lambda: {
+        "BTC/USDT:USDT": _get_float("MA_STOP_GAP_MAX_BTC", 1500.0),
+        "ETH/USDT:USDT": _get_float("MA_STOP_GAP_MAX_ETH", 80.0),
+        "SOL/USDT:USDT": _get_float("MA_STOP_GAP_MAX_SOL", 1.5),
+    })
+
     # 风控
     max_single_loss_pct: float = field(default_factory=lambda: _get_float("MAX_SINGLE_LOSS_PCT", 0.02))
     max_daily_loss_pct: float = field(default_factory=lambda: _get_float("MAX_DAILY_LOSS_PCT", 0.05))
