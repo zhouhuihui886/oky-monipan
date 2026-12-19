@@ -29,7 +29,7 @@ def setup_logging():
 
 # 版本标识：从任意一轮日志横幅即可一眼确认云端加载的是哪一版代码。
 # 每次策略变更必须同步升级此常量，否则截图无法判断代码是否生效。
-STRATEGY_VERSION = "v3.3"
+STRATEGY_VERSION = "v3.4"
 MA120_EXIT_MODE = "触碰即平"  # v2.4: 最新K线最高/最低价触碰MA120即全平，不等收盘/实体
 # v2.5: 加仓豁免持仓数上限(MAX_POSITIONS)，但加仓纳入全局风险预算——
 #       每品种占用不得超其份额(权益×ma_global_risk_pct×权重)，三币种总风险≤权益×10%
@@ -57,6 +57,10 @@ MA120_EXIT_MODE = "触碰即平"  # v2.4: 最新K线最高/最低价触碰MA120�
 # v3.3 / 2026-12-16: 新增"触碰MA60减半仓"(MACUT60)——最新K线最高/最低价触碰最新MA60即减半，
 #       不等收盘、不看盈亏（止盈止损都适用），优先级紧跟MA120全平；冷却 ma_cut60_cooldown(默认10根)，
 #       可无限次重复；减半比例 ma_cut60_ratio(默认0.5)。tag=MACUT60 计入共用动作冷却。
+# v3.4 / 2026-12-19: 开仓前置过滤（满足开仓信号后、下单前再确认，仅作用于新开仓）：
+#       ①资金费率——做多时费率>=+0.01%不做多，做空时费率<=-0.01%不做空；取不到费率则放行；
+#       ②止损空间——开仓价距全平线MA120绝对距离超过上限则不做(BTC>1500U/ETH>80U/SOL>1.5U)，
+#         止损空间太大不做。加仓/持仓管理不变。
 
 
 def print_banner(config: Config):
@@ -66,6 +70,10 @@ def print_banner(config: Config):
     print(f"  策略版本: {STRATEGY_VERSION} | 策略: {config.strategy} | 品种: {', '.join(config.symbols)}")
     print(f"  关键参数: 杠杆={config.leverage}x | MA120全平={MA120_EXIT_MODE} | "
           f"加仓倍数={config.ma_add_multiplier} | 带量=前{config.ma_vol_lookback}根均量x{config.ma_vol_mult}")
+    print(f"  开仓前置过滤: 资金费率±{config.ma_funding_rate_limit*100:.2f}% | "
+          f"止损空间上限 MA120距离 BTC>{config.ma_stop_gap_max.get('BTC/USDT:USDT'):.0f}U "
+          f"ETH>{config.ma_stop_gap_max.get('ETH/USDT:USDT'):.0f}U "
+          f"SOL>{config.ma_stop_gap_max.get('SOL/USDT:USDT'):.1f}U")
     print(f"  时间: {datetime.now():%Y-%m-%d %H:%M:%S}")
     print("=" * 60)
 
