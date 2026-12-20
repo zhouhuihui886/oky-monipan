@@ -118,6 +118,11 @@ class Config:
     # 逆势影线受限（做多的上影线、做空的下影线——反抗信号，必须 <= 实体长度 × ma_max_wick_ratio）
     # v3.2 / 2026-12-16：逆势影线上限由 0.20 放宽回 0.30（即最多不超过实体的30%）
     ma_max_wick_ratio: float = field(default_factory=lambda: _get_float("MA_MAX_WICK_RATIO", 0.30))
+    # v3.6 / 2026-12-20：动态实体门槛——开仓/加仓的阳线/阴线实体涨跌幅绝对值，
+    #   须 >= 最近 ma_body_avg_lookback 根已收盘K线实体涨跌幅绝对值的均值 × ma_body_avg_mult。
+    #   取代原固定 ma_big_body_pct(开仓0.6%) / ma_add_body_pct(加仓1.0%)；基准窗口不含当前信号K线。
+    ma_body_avg_lookback: int = field(default_factory=lambda: _get_int("MA_BODY_AVG_LOOKBACK", 10))
+    ma_body_avg_mult: float = field(default_factory=lambda: _get_float("MA_BODY_AVG_MULT", 2.0))
     # 量能确认：当根成交量 >= 前 ma_vol_lookback 根均量 × ma_vol_mult
     ma_vol_mult: float = field(default_factory=lambda: _get_float("MA_VOL_MULT", 2.0))
     ma_vol_lookback: int = field(default_factory=lambda: _get_int("MA_VOL_LOOKBACK", 20))

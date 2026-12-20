@@ -8,7 +8,9 @@
          即 ma120 > ma60 > max(ma5, ma10, ma20)
    - 三条小周期均线内部顺序不重要，只要集体在大均线一侧
 2. 发散：短线集体与 MA60 的间距在扩大（趋势强化）
-3. 实体：15分钟 K 线实体涨跌幅 >= ma_big_body_pct（2026-12-14 起开仓门槛 0.6%，原 1.0%）
+3. 实体（v3.6 动态门槛）：15分钟 K 线实体涨跌幅绝对值 >= 最近 ma_body_avg_lookback(10) 根已收盘K线
+   实体涨跌幅绝对值的均值 × ma_body_avg_mult(2)；取代原固定 ma_big_body_pct/ma_add_body_pct 门槛，
+   开仓与加仓统一使用此动态门槛。基准窗口不含当前信号K线本身，避免信号K线自我抬高均值。
 4. 量能：当根成交量 >= 前 ma_vol_lookback 根均量 × ma_vol_mult
 5. 实体收盘位置（v2.1 新增）：15分钟 K 线实体【收盘价】
    - 做多：必须收在全部五条均线之上（last_close > max(五线)）
@@ -39,9 +41,9 @@
                     且最新一根（已收盘）出现衰竭反转——大阳后收阴线/十字星，或大阴后收阳线/十字星
                     -> 立即减半；距上次动作走够 ma_bigk_cooldown 根才认可，可无限次重复
 - 同向信号加仓（MAADD，v3.0）：持仓中最近 ma_add_lookback(默认3) 根已收盘K线内
-                    任意一根出现同方向开仓信号（与开仓同一套判定，但参数独立）：
-                    2026-12-14 起，加仓要求保持不变——实体门槛仍为 ma_add_body_pct(默认1.0%)，
-                    且不校验影线（开仓的新门槛 0.6% 与影线限制只作用于新开仓）
+                    任意一根出现同方向开仓信号（与开仓同一套判定）：
+                    v3.6 起，加仓实体门槛同样改为动态（近10根平均实体×2，与开仓完全一致），
+                    且不校验影线（开仓的方向相关影线限制只作用于新开仓）
                     -> 加仓现有数量的1倍（仓位翻倍，如 0.1→0.2）；
                     前提：加仓后三币种总风险仍 ≤ 权益×10%，超预算则缩减/放弃；
                     距上次动作需走够 ma_add_bars(10) 根冷却才认可为新信号。
@@ -109,8 +111,9 @@ class MaRankStrategy(Strategy):
                                 closed, ma5, ma10, ma20, ma60, ma120, live_bar)
 
         # ---------- 开仓信号（v2 排列逻辑；与同向加仓共用 _entry_bar 逻辑，但参数各自独立） ----------
-        # 新开仓：实体门槛 ma_big_body_pct(0.6%) + 方向相关影线校验（逆势影线 <= 实体×30%，顺势影线不限）；
-        # 加仓（_manage 中 MAADD）另传 body_thr=ma_add_body_pct(1.0%)、check_wick=False，口径不变
+        # v3.6：实体门槛改为动态（近10根平均实体×2，_entry_bar 内部计算，body_thr 参数不再用于实体判定）；
+        # 新开仓：方向相关影线校验（逆势影线 <= 实体×30%，顺势影线不限）；
+        # 加仓（_manage 中 MAADD）传 check_wick=False，不校验影线，口径不变
         entry_side, base_reason, why = self._entry_bar(
             closed, ma5, ma10, ma20, ma60, ma120,
             body_thr=self.config.ma_big_body_pct, check_wick=True)
@@ -126,8 +129,9 @@ class MaRankStrategy(Strategy):
 
         idx: 评估 closed 中第 idx 根（-1=最新已收盘，默认；-2/-3=往前回溯）。
              v3.0 加仓回溯会用到 idx<-1；开仓仍用默认 -1，口径不变。
-        body_thr: 实体涨跌幅门槛；None 时取 config.ma_big_body_pct。
-             新开仓传 ma_big_body_pct(0.6%)；MAADD 加仓传 ma_add_body_pct(1.0%，保持原口径)。
+        body_thr: [v3.6 起废弃] 原固定实体门槛参数，仅为兼容保留签名，不再参与实体判定。
+             实体门槛一律由 _entry_bar 内部按近 ma_body_avg_lookback 根平均实体 × ma_body_avg_mult 动态计算，
+             开仓与加仓共用同一口径。
         check_wick: 是否校验影线（默认 False）。
              新开仓传 True：方向相关——做多限制上影线、做空限制下影线，
                  逆势影线 <= 实体长度 × ma_max_wick_ratio(30%)，顺势影线不限；
@@ -159,11 +163,22 @@ class MaRankStrategy(Strategy):
         gap_prev_d = ma60[ip] - max(ma5[ip], ma10[ip], ma20[ip])
         diverge_down = gap_now_d > gap_prev_d > 0
 
-        # 实体（用 idx 指定那根已收盘K线）
+        # 实体（v3.6：动态门槛 = 最近 ma_body_avg_lookback 根已收盘K线平均实体 × ma_body_avg_mult）
+        # 最近10根K线实体涨跌幅绝对值的均值 × 2 倍；当前K线实体涨跌幅（绝对值）达到该门槛才算有效阳线/阴线。
+        # 基准窗口不含当前信号K线本身（closed[idx-lookback:idx]），避免信号K线自我拉高均值。
         last_o = float(closed[idx][1])
         body_pct = (last_close - last_o) / last_o if last_o > 0 else 0
-        big_bull = body_pct >= body_thr
-        big_bear = -body_pct >= body_thr
+        body_lb = self.config.ma_body_avg_lookback
+        body_win = closed[idx - body_lb:idx] if body_lb > 0 else []
+        abs_bodies = []
+        for bb in body_win:
+            bo, bc = float(bb[1]), float(bb[4])
+            if bo > 0:
+                abs_bodies.append(abs((bc - bo) / bo))
+        avg_body = (sum(abs_bodies) / len(abs_bodies)) if abs_bodies else 0.0
+        dyn_body_thr = avg_body * self.config.ma_body_avg_mult
+        big_bull = body_pct >= dyn_body_thr
+        big_bear = -body_pct >= dyn_body_thr
 
         # 影线（方向相关，仅开仓校验，check_wick=True 时生效）：
         #   顺势影线 = 趋势延续信号，越长越好，不限制：
@@ -197,7 +212,7 @@ class MaRankStrategy(Strategy):
         wick_txt = (f"上影{up_ratio*100:.0f}%/下影{dn_ratio*100:.0f}%" if body_len > 0 else "影线∞")
         base_reason = (
             f"MA5={m5:.2f} MA10={m10:.2f} MA20={m20:.2f} MA60={m60:.2f} MA120={m120:.2f} "
-            f"实体={body_pct*100:.2f}% {wick_txt} 量比={vols[idx]/avg_vol:.1f}x "
+            f"实体={body_pct*100:.2f}%(门槛{dyn_body_thr*100:.2f}%=近{body_lb}根均{avg_body*100:.2f}%×{self.config.ma_body_avg_mult:g}) {wick_txt} 量比={vols[idx]/avg_vol:.1f}x "
             f"收盘={'站上五线' if close_above_five else ('跌破五线' if close_below_five else '五线内')}"
             if avg_vol > 0 else "均量=0"
         )
@@ -464,8 +479,8 @@ class MaRankStrategy(Strategy):
         #   任意一根出现完整同向信号即加仓（复用 _entry_bar 的 idx 参数；但参数独立，见下）。
         #   取最近一根命中的信号用于 reason 展示；按"从新到旧"顺序，最新优先。
         # 触发口径：大周期排列+发散+放量+实体+收盘站上/跌破五线，与开仓共用 _entry_bar；
-        #   ★2026-12-14 起加仓要求保持不变：实体门槛仍为 ma_add_body_pct(默认1.0%)，不校验影线；
-        #     开仓的新门槛 MA_BIG_BODY_PCT(0.6%) 与方向相关影线限制(逆势<=实体×30%)只作用于新开仓。
+        #   ★v3.6 起加仓实体门槛改为动态（近10根平均实体×2，与开仓完全一致），不校验影线；
+        #     开仓的方向相关影线限制(逆势<=实体×30%)只作用于新开仓。
         # 只要当前持仓方向 = 回溯窗口内某根的开仓信号方向，就加仓：目标 = 现有 × 2
         #   （加仓量 = 现有量的1倍，如 BTC 0.1 → 0.2）。
         # 约束（v2.8 共享风险池）：加仓后本品种占用仍须 ≤ 权益×ma_per_symbol_risk_pct(5%)，

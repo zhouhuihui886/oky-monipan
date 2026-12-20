@@ -29,7 +29,7 @@ def setup_logging():
 
 # 版本标识：从任意一轮日志横幅即可一眼确认云端加载的是哪一版代码。
 # 每次策略变更必须同步升级此常量，否则截图无法判断代码是否生效。
-STRATEGY_VERSION = "v3.5"
+STRATEGY_VERSION = "v3.6"
 MA120_EXIT_MODE = "触碰即平"  # v2.4: 最新K线最高/最低价触碰MA120即全平，不等收盘/实体
 # v2.5: 加仓豁免持仓数上限(MAX_POSITIONS)，但加仓纳入全局风险预算——
 #       每品种占用不得超其份额(权益×ma_global_risk_pct×权重)，三币种总风险≤权益×10%
@@ -64,6 +64,9 @@ MA120_EXIT_MODE = "触碰即平"  # v2.4: 最新K线最高/最低价触碰MA120�
 # v3.5 / 2026-12-19: 上述两道前置过滤扩展到【同向信号加仓(MAADD)】——加仓真正翻倍前同样确认：
 #       做多加仓费率>=+0.01%不加、做空加仓费率<=-0.01%不加；加仓价距MA120超币种上限不加。
 #       两道过滤抽成开仓/加仓共用方法 _entry_filters，口径完全一致；减仓/全平路径不受影响。
+# v3.6 / 2026-12-20: 实体门槛由固定值(开仓0.6%/加仓1.0%)改为动态——开仓与加仓统一要求
+#       当前K线实体涨跌幅绝对值 >= 最近 ma_body_avg_lookback(10) 根已收盘K线实体涨跌幅绝对值均值
+#       × ma_body_avg_mult(2)；基准窗口不含信号K线本身。其余条件(排列/发散/放量/收盘五线/影线/两道过滤)不变。
 
 
 def print_banner(config: Config):
@@ -73,6 +76,8 @@ def print_banner(config: Config):
     print(f"  策略版本: {STRATEGY_VERSION} | 策略: {config.strategy} | 品种: {', '.join(config.symbols)}")
     print(f"  关键参数: 杠杆={config.leverage}x | MA120全平={MA120_EXIT_MODE} | "
           f"加仓倍数={config.ma_add_multiplier} | 带量=前{config.ma_vol_lookback}根均量x{config.ma_vol_mult}")
+    print(f"  实体门槛(v3.6): 实体>=近{config.ma_body_avg_lookback}根均实体x{config.ma_body_avg_mult:g} "
+          f"(开仓/加仓统一) | 逆势影线<={config.ma_max_wick_ratio*100:.0f}%实体")
     print(f"  开仓/加仓前置过滤: 资金费率±{config.ma_funding_rate_limit*100:.2f}% | "
           f"止损空间上限 MA120距离 BTC>{config.ma_stop_gap_max.get('BTC/USDT:USDT'):.0f}U "
           f"ETH>{config.ma_stop_gap_max.get('ETH/USDT:USDT'):.0f}U "

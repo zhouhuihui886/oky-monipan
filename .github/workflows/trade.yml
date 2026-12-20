@@ -44,6 +44,10 @@ jobs:
       POS_MODE: hedge
       MARGIN_MODE: isolated
       LEVERAGE: 10
+      # v3.6 动态实体门槛（开仓/加仓统一）：实体涨跌幅绝对值 >= 近N根已收盘K线实体绝对值均值 × 倍数
+      MA_BODY_AVG_LOOKBACK: 10
+      MA_BODY_AVG_MULT: 2.0
+      # 以下两个固定门槛 v3.6 起已废弃，仅为兼容保留，不再参与实体判定
       MA_BIG_BODY_PCT: 0.006
       MA_ADD_BODY_PCT: 0.01
       # 逆势影线上限（方向相关）：做多限上影/做空限下影(最多不超过实体30%)，顺势影线不限
