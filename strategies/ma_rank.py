@@ -40,6 +40,11 @@
 - 大K后反转减半（MACUTBIG，v2.9）：倒数第二根为实体涨跌幅≥10%的大阳/大阴线，
                     且最新一根（已收盘）出现衰竭反转——大阳后收阴线/十字星，或大阴后收阳线/十字星
                     -> 立即减半；距上次动作走够 ma_bigk_cooldown 根才认可，可无限次重复
+- 长影线减半（MACUTWICK，v3.7）：以【已收盘】15分钟K线为准，做多收出长上影线、
+                    做空收出长下影线 -> 立即减半，不看盈亏。
+                    长影线口径（三条同时满足）：影线 >= 实体×2.0 且 >= 全幅×65%
+                    且 >= 截至上一根已收盘K线的ATR(14)×1.0；
+                    距上次动作走够 ma_wick_cooldown(3) 根，可无限次重复
 - 同向信号加仓（MAADD，v3.0）：持仓中最近 ma_add_lookback(默认3) 根已收盘K线内
                     任意一根出现同方向开仓信号（与开仓同一套判定）：
                     v3.6 起，加仓实体门槛同样改为动态（近10根平均实体×2，与开仓完全一致），
@@ -69,7 +74,7 @@ import logging
 import math
 
 from strategies.base import Signal, Strategy
-from strategies.indicators import sma
+from strategies.indicators import atr, sma
 
 logger = logging.getLogger(__name__)
 
@@ -381,6 +386,7 @@ class MaRankStrategy(Strategy):
         cut20_n = self.exchange.count_cut_tags(symbol, since, self.exchange.CUT_TAG20)
         cut60_n = self.exchange.count_cut_tags(symbol, since, self.exchange.CUT_TAG60)
         bigk_n = self.exchange.count_cut_tags(symbol, since, self.exchange.CUT_TAG_BIGK)
+        wick_n = self.exchange.count_cut_tags(symbol, since, self.exchange.CUT_TAG_WICK)
         add_n = self.exchange.count_cut_tags(symbol, since, self.exchange.CUT_TAG_ADD)
 
         # ===== 1) MA120 全平（最高优先级，每轮用最新 MA120） =====
@@ -441,6 +447,44 @@ class MaRankStrategy(Strategy):
                           f"(实体{conf_body*100:.2f}%)反转减半(第{bigk_n+1}次)")
                 sig = self._cut(symbol, side, amount, self.config.ma_bigk_ratio,
                                 self.exchange.CUT_TAG_BIGK, reason)
+                if sig:
+                    return sig
+
+        # ===== 1.6) 长影线减半（MACUTWICK，v3.7，以【已收盘】15m K线为准） =====
+        # 做多收出长上影线 / 做空收出长下影线 -> 减半仓，不看盈亏（与 MA60 触碰减半同级）。
+        # 三条同时满足，避免小实体、上下双长影或波动噪声误判：
+        #   1) 影线 >= 实体 × ma_wick_body_mult(2.0)
+        #   2) 影线 >= 全幅(high-low) × ma_wick_range_ratio(0.65)
+        #   3) 影线 >= 截至上一根已收盘K线的 ATR(14) × ma_wick_atr_mult(1.0)
+        # 用 closed[-1]（已剔除未收盘那根），收盘确认后才生效；
+        # 冷却 ma_wick_cooldown(3) 根防同一段行情连续减仓，可无限次重复。
+        if bars_since_action >= self.config.ma_wick_cooldown:
+            wbar = closed[-1]
+            wo, wh, wl, wc = [float(wbar[k]) for k in (1, 2, 3, 4)]
+            w_body = abs(wc - wo)
+            w_range = wh - wl
+            w_upper = max(0.0, wh - max(wo, wc))
+            w_lower = max(0.0, min(wo, wc) - wl)
+            w_len = w_upper if side == "long" else w_lower
+            atr_p = self.config.ma_wick_atr_period
+            if len(closed) > atr_p + 1:
+                atr_vals = atr([float(b[2]) for b in closed],
+                               [float(b[3]) for b in closed],
+                               [float(b[4]) for b in closed], atr_p)
+                w_atr = atr_vals[-2]  # 截至上一根已收盘K线，不含当前信号K线
+            else:
+                w_atr = 0.0
+            if (w_body > 0 and w_range > 0 and w_atr > 0
+                    and w_len >= w_body * self.config.ma_wick_body_mult
+                    and w_len >= w_range * self.config.ma_wick_range_ratio
+                    and w_len >= w_atr * self.config.ma_wick_atr_mult):
+                wname = "上影" if side == "long" else "下影"
+                reason = (f"15m收盘{'多' if side=='long' else '空'}仓长{wname}线"
+                          f"({wname}/实体={w_len/w_body:.1f}x, "
+                          f"{wname}/全幅={w_len/w_range*100:.0f}%, "
+                          f"{wname}/ATR={w_len/w_atr:.1f}x)减半(第{wick_n+1}次)")
+                sig = self._cut(symbol, side, amount, self.config.ma_wick_ratio,
+                                self.exchange.CUT_TAG_WICK, reason)
                 if sig:
                     return sig
 
@@ -536,7 +580,8 @@ class MaRankStrategy(Strategy):
             logger.info(f"[{symbol}] {reason}")
             return Signal(symbol, side, target, reason, tag=self.exchange.CUT_TAG_ADD)
 
-        note = (f"横盘减{cut1_n}次/破MA20减{cut20_n}次/触MA60减{cut60_n}次/大K减{bigk_n}次/加仓{add_n}次; "
+        note = (f"横盘减{cut1_n}次/破MA20减{cut20_n}次/触MA60减{cut60_n}次/"
+                f"大K减{bigk_n}次/长影减{wick_n}次/加仓{add_n}次; "
                 f"距上次动作{bars_since_action:.0f}根; "
                 f"{'新横盘' if is_new_flat else '非横盘'}; 等MA120全平/MA60触碰减半")
         return Signal(symbol, "hold", 0, f"持仓{side}持有({note})")

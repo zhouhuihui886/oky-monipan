@@ -74,6 +74,13 @@ jobs:
       # v3.3 触碰MA60减半仓：最新K线最高/最低价触碰即减半，不等收盘、止盈止损都适用
       MA_CUT60_RATIO: 0.5
       MA_CUT60_COOLDOWN: 10
+      # v3.7 长影线减半仓（15m收盘确认）：做多长上影/做空长下影，三条阈值同时满足
+      MA_WICK_BODY_MULT: 2.0
+      MA_WICK_RANGE_RATIO: 0.65
+      MA_WICK_ATR_PERIOD: 14
+      MA_WICK_ATR_MULT: 1.0
+      MA_WICK_RATIO: 0.5
+      MA_WICK_COOLDOWN: 3
       # v3.4 开仓前置过滤：资金费率 >=+0.01% 不做多、<=-0.01% 不做空
       MA_FUNDING_RATE_LIMIT: 0.0001
       # v3.4 止损空间上限：开仓价距MA120绝对距离(U)超过则不做，止损空间太大

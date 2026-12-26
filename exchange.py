@@ -124,6 +124,7 @@ class OkxExchange:
     CUT_TAG20 = "MACUT20"  # 新版：实体跌破/涨破 MA20 减半
     CUT_TAG60 = "MACUT60"  # v3.3：触碰 MA60 减半仓（最新K线最高/最低价触碰即减，不等收盘，止盈止损都适用）
     CUT_TAG_BIGK = "MACUTBIG"  # v2.9：大K线后反转减半仓（大阳后阴/星、大阴后阳/星）
+    CUT_TAG_WICK = "MACUTWICK"  # v3.7：15m收盘长影线减半仓（做多长上影/做空长下影）
 
     # 加仓标记
     CUT_TAG_ADD = "MAADD"  # 趋势中继加仓（浮盈+整理后站上/跌破五线的带量中大K线）

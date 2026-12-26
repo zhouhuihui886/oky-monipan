@@ -166,6 +166,19 @@ class Config:
     ma_cut60_ratio: float = field(default_factory=lambda: _get_float("MA_CUT60_RATIO", 0.5))
     # 触碰MA60减半后需走够的冷却根数（默认10根，防同一段行情每根K线反复触碰重复减）
     ma_cut60_cooldown: int = field(default_factory=lambda: _get_int("MA_CUT60_COOLDOWN", 10))
+    # ---- v3.7 长影线减半仓（2026-12-26，以【已收盘】15分钟K线为准）----
+    # 做多收出长上影线 / 做空收出长下影线 -> 减半仓；不看盈亏，与触碰MA60减半同级。
+    # 三条同时满足（近12.5天1199根15mK线校准，约0.3~1.7次/天/币）：
+    #   1) 影线长度 >= 实体长度 × ma_wick_body_mult（2.0，经典射击之星/锤子线口径）
+    #   2) 影线长度 >= 全幅(high-low) × ma_wick_range_ratio（0.65，确保影线主导整根K线）
+    #   3) 影线长度 >= 截至上一根已收盘K线的 ATR(14) × ma_wick_atr_mult（1.0，自适应三币种波动率）
+    ma_wick_body_mult: float = field(default_factory=lambda: _get_float("MA_WICK_BODY_MULT", 2.0))
+    ma_wick_range_ratio: float = field(default_factory=lambda: _get_float("MA_WICK_RANGE_RATIO", 0.65))
+    ma_wick_atr_period: int = field(default_factory=lambda: _get_int("MA_WICK_ATR_PERIOD", 14))
+    ma_wick_atr_mult: float = field(default_factory=lambda: _get_float("MA_WICK_ATR_MULT", 1.0))
+    ma_wick_ratio: float = field(default_factory=lambda: _get_float("MA_WICK_RATIO", 0.5))
+    # 长影线减半后需走够的冷却根数（默认3根=45分钟，防同一段行情连续减仓）
+    ma_wick_cooldown: int = field(default_factory=lambda: _get_int("MA_WICK_COOLDOWN", 3))
 
     # ---- v3.4 开仓前置过滤（2026-12-19，满足开仓信号后、真正开仓前再确认）----
     # 资金费率阈值：做多时费率 >= +limit 放弃（避免高位付高额资金费）；
